@@ -5,7 +5,7 @@ function printHelp(log, args = []) {
     log(`Harness CLI
 
 Daily workflow (npm run harness -- <command>; PowerShell: npm.cmd):
-  dashboard [--json]                       Project and work overview
+  dashboard [--project <id>] [--json]        Project and work overview
   request capture <id> --input-file <json>  Record request and selected sources
   request draft <id> --output-file <json>   Validate detailed plan and test plan
   request planning <id>                    Inspect evidence and open questions
@@ -26,7 +26,7 @@ All commands, integrations, recovery and experimental modes: help --all
   log(`Harness CLI
 
 [Multi-Project Control Plane]
-  node tools/harness-cli/index.js dashboard [--json] [--cost] [--check-connections] [--notify]
+  node tools/harness-cli/index.js dashboard [--project <id>] [--json] [--cost] [--check-connections] [--notify]
   node tools/harness-cli/index.js bootstrap <request|approve|apply|status> <id> [--path <project-root>] [--summary <text>] [--message <commit-message>]
   node tools/harness-cli/index.js project <add|list|show|check|context|onboard|profile|remove> [id] [--path <git-root>] [--bundle] [--approve] [--allow-fast-track] [--json]
   node tools/harness-cli/index.js project context ID --bundle [--request ID --ticket ID] [--query TEXT] [--max-files N] [--max-bytes N]

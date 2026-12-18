@@ -298,11 +298,20 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
   };
   const dashboard = async (args = []) => {
     const { options } = parseArgs(args);
-    const overview = await dashboardOverview({ root, runGit, env, fetchImpl, options, checkAtlassian });
-    const bootstraps = readJsonDirectory(path.join(local, "bootstraps"));
-    const requests = readJsonDirectory(path.join(local, "requests"));
-    const executions = readJsonDirectory(path.join(local, "executions"));
-    const releases = readJsonDirectory(path.join(local, "releases"));
+    let projectFilter = null;
+    if (options.project !== undefined) {
+      if (typeof options.project !== "string") {
+        throw new Error("Usage: dashboard [--project <id>] [--json] [--cost] [--check-connections] [--notify]");
+      }
+      projectFilter = validateProjectId(options.project);
+    }
+    const overviewOptions = { ...options, ...(projectFilter ? { project: projectFilter } : {}) };
+    const overview = await dashboardOverview({ root, runGit, env, fetchImpl, options: overviewOptions, checkAtlassian });
+    const matchesProject = record => !projectFilter || (record.tickets || []).some(ticket => ticket.project_id === projectFilter);
+    const bootstraps = readJsonDirectory(path.join(local, "bootstraps")).filter(bootstrap => !projectFilter || bootstrap.project_id === projectFilter);
+    const requests = readJsonDirectory(path.join(local, "requests")).filter(matchesProject);
+    const executions = readJsonDirectory(path.join(local, "executions")).filter(matchesProject);
+    const releases = readJsonDirectory(path.join(local, "releases")).filter(matchesProject);
     const lines = bootstraps.filter((bootstrap) => !["APPLIED", "SKIPPED"].includes(bootstrap.status)).map((bootstrap) => {
       const next = adviceText(inspectionAdvice("bootstrap", bootstrap.bootstrap_id));
       if (bootstrap.status === "PENDING") return `${bootstrap.bootstrap_id}: PLAN_COMMIT_APPROVAL_REQUIRED\nFingerprint: ${bootstrap.fingerprint}\n${next}`;
@@ -319,7 +328,7 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
       formatExecutionBlock(state, requestsById.get(state.request_id), adviceText(executionAdvice(state)))
     )));
     const pendingEntries = (readJson(path.join(local, "atlassian/outbox.json"), { entries: [] }).entries || [])
-      .filter(entry => entry.status !== "SYNCED");
+      .filter(entry => entry.status !== "SYNCED" && (!projectFilter || entry.project_id === projectFilter));
     const recovery = {
       executions: executions.map(state => ({ request_id: state.request_id, ...executionAdvice(state) })),
       releases: releases.map(release => ({ approval_id: release.approval_id || release.request_id, ...inspectionAdvice("release", release.approval_id || release.request_id) })),
@@ -345,7 +354,7 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
       if (result?.sent > 0) writeJsonAtomic(eventPath, [...sent, eventId].slice(-100));
       return false;
     }, { ttlMs: 120_000 }) : false;
-    const result = { bootstraps, requests, executions, releases, overview, duplicate, recovery };
+    const result = { ...(projectFilter ? { project_filter: projectFilter } : {}), bootstraps, requests, executions, releases, overview, duplicate, recovery };
     log(options.json ? JSON.stringify(result, null, 2) : summary);
     return result;
   };

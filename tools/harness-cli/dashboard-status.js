@@ -9,7 +9,10 @@ const { prefixProjectLabel } = require("./task-format");
 const configured = v => typeof v === "string" && !!v.trim() && !/your_|replace|placeholder|example|your\/webhook/i.test(v);
 /** Local snapshot by default. Explicit probes are read-only and never return credentials. */
 async function dashboardOverview({ root, runGit, env, fetchImpl, options, checkAtlassian }) {
-  const projects = Object.entries(readRegistry(path.join(root, ".harness/local/projects.json")).projects).map(([project_id, project]) => {
+  const projectFilter = typeof options?.project === "string" ? options.project : null;
+  const projects = Object.entries(readRegistry(path.join(root, ".harness/local/projects.json")).projects)
+    .filter(([project_id]) => !projectFilter || project_id === projectFilter)
+    .map(([project_id, project]) => {
     let git_state = "unknown", changed_entries = null;
     try {
       if (typeof project.path === "string" && fs.statSync(project.path).isDirectory()) {

@@ -39,10 +39,17 @@ function currentFacts(root) {
 
 /** Safe to repeat after a crash. No network or model calls; publication always needs approval. */
 function captureFollowups(root) {
-  if (!fs.existsSync(path.join(root, ".harness/local/atlassian.json"))) return empty();
+  const config = readJson(path.join(root, ".harness/local/atlassian.json"), null);
+  if (!config || typeof config !== "object" || Array.isArray(config)) return empty();
   const facts = currentFacts(root), wanted = new Map();
   for (const fact of facts) {
-    for (const kind of ["jira-status", ...(["RUNNING", "VERIFYING"].includes(fact.status) ? [] : ["confluence-result"])]) {
+    const hasJira = Boolean(config.jira_projects?.[fact.project_id]);
+    const hasConfluence = Boolean(config.confluence_projects?.[fact.project_id]);
+    const kinds = [
+      ...(hasJira ? ["jira-status"] : []),
+      ...(hasConfluence && !["RUNNING", "VERIFYING"].includes(fact.status) ? ["confluence-result"] : [])
+    ];
+    for (const kind of kinds) {
       const id = hash([kind, fact]);
       wanted.set(id, { id, kind, fact, evidence_hash: hash(fact), status: "DRAFT", created_at: new Date().toISOString() });
     }
