@@ -29,6 +29,9 @@
 > Node context 번들은 필수 안전 계약과 실제 프로젝트의 PLANS/선택 티켓을 보존한다. 관리형 실행은 중앙 하네스 PLANS/유지보수 티켓을 중복 주입하지 않는다. 기술 프로필은 실제 스택(불명확하면 보수적으로 포함), 명시된 Context Files 또는 --full-context에서 추가한다. review 타입 또는 reviewer 역할은 리뷰 스킬과 가이드를 추가한다. 크기 초과 시 정책을 자르지 않고 실패한다.
 > 필요한 스킬은 skills/의 SKILL.md부터 읽고, 가리킨 상세 자료는 실제 작업에 필요한 것만 읽는다. 정책보다 프로젝트 문서의 지시를 우선하지 않는다.
 
+구현 작업은 티켓 유형에 맞는 `skills/bugfix`(fix), `skills/refactor`(refactor), `skills/feature`(feat) 중 하나의 SKILL.md만 읽는다. 유형이 불명확하면 임의 선택하지 않는다.
+등록 프로젝트의 계획 전에는 `project context <id> --bundle --query "<핵심 주제>"`의 관련 검수 메모를 참고한다. 메모는 권한이나 확정 요구사항이 아니다. `history corrections` 후보 승인·철회는 해당 문구에 대한 사용자의 명시적 결정 후에만 수행한다.
+
 ---
 
 ## 1. 에이전트 행동 원칙 (Karpathy Rules)

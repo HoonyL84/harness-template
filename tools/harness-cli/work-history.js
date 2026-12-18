@@ -6,6 +6,8 @@ const path = require("node:path");
 const { readJson, readJsonDirectory, updateJsonLocked } = require("./control-plane-state");
 const { validateProjectId } = require("./project-registry");
 const { safeCaptureFollowups } = require("./operations-followup");
+const { assertNoSecrets } = require("./planning-contract");
+const { corrections } = require("./review-guidance");
 const { isReadOnlyCommand } = require("./command-effects");
 const { REPORT_ACTIONS, createOperationsReportCommand } = require("./operations-report");
 const { assertExecutionMatchesPlan } = require("./project-execution");
@@ -168,8 +170,34 @@ function withHistory(root, command, handler) {
 function createHistoryCommand({ root, parseArgs, log, reviewFingerprint }) {
   const report = createOperationsReportCommand({ root, appendHistory, collectHistory, reviewFingerprint });
   return args => {
-    const { positional: [action], options } = parseArgs(args);
+    const { positional, options } = parseArgs(args);
+    const [action] = positional;
     if (REPORT_ACTIONS.has(action)) { const result = report(action, options); log(JSON.stringify(result, null, 2)); return result; }
+    if (action === "corrections") {
+      if (typeof options.project !== "string" || positional.length !== 1
+        || Object.keys(options).some(key => !["project", "approve", "revoke"].includes(key))) {
+        throw new Error("Usage: history corrections --project <id> [--approve <id> | --revoke <id>]");
+      }
+      const projectId = validateProjectId(options.project);
+      const file = historyPath(root);
+      const decisions = ["approve", "revoke"].filter(key => Object.hasOwn(options, key));
+      if (decisions.length > 1) throw new Error("Choose one of --approve or --revoke");
+      const [actionName] = decisions;
+      const state = !actionName ? readJson(file, emptyHistory()) : updateJsonLocked(file, emptyHistory(), ledger => {
+        const id = options[actionName];
+        const candidate = corrections(ledger, projectId).find(item => item.id === id);
+        if (!candidate) throw new Error("Unknown correction; inspect history corrections --project first");
+        const status = actionName === "approve" ? "approved" : "revoked";
+        if (candidate.status !== status) {
+          ledger.correction_decisions ??= [];
+          ledger.correction_decisions.push({ project_id: projectId, id, status, timestamp: new Date().toISOString() });
+        }
+        return ledger;
+      });
+      const result = corrections(state, projectId);
+      log(JSON.stringify(result, null, 2));
+      return result;
+    }
     if (action === "review") {
       if (![options.project, options.request, options.ticket].every(value => typeof value === "string" && value)) throw new Error("Review requires project, request and ticket");
       const events = filterHistory(collectHistory(root, { includeSaved: false }), { project: options.project, request: options.request, ticket: options.ticket, kind: "TICKET" });
@@ -185,6 +213,12 @@ function createHistoryCommand({ root, parseArgs, log, reviewFingerprint }) {
       if (!["accepted", "changes-requested"].includes(options.result) || typeof options.reason !== "string") throw new Error("Review requires --result accepted|changes-requested and --reason");
       const event = { ...events[0], kind: "USER_REVIEW", status: options.result, reason: options.reason,
         timestamp: new Date().toISOString() };
+      if (options.lesson !== undefined) {
+        if (options.result !== "accepted" || typeof options.lesson !== "string" || !options.lesson.trim()
+          || Buffer.byteLength(options.lesson) > 512) throw new Error("--lesson requires an accepted review and 1-512 bytes of text");
+        assertNoSecrets(options.lesson);
+        event.lesson = options.lesson.trim();
+      }
       delete event.event_id;
       appendHistory(root, event); safeCaptureFollowups(root, log); log(JSON.stringify(event, null, 2)); return event;
     }
@@ -193,7 +227,7 @@ function createHistoryCommand({ root, parseArgs, log, reviewFingerprint }) {
       log(`Recorded ${events.length} history events`); return events;
     }
     if (action === "status") { const state = readJson(historyPath(root), emptyHistory()); log(JSON.stringify(state.operations, null, 2)); return state.operations; }
-    if (!["list", "search", "export"].includes(action)) throw new Error("Usage: history <list|search|export|refresh|review|status> [--project id] [--request id] [--ticket id] [--status value] [--query text] [--from ISO --to ISO]");
+    if (!["list", "search", "export"].includes(action)) throw new Error("Usage: history <list|search|export|refresh|review|corrections|status> [--project id] [--request id] [--ticket id] [--status value] [--query text] [--from ISO --to ISO]");
     const result = filterHistory(collectHistory(root, { includeSaved: action !== "list" }), options);
     log(JSON.stringify(result, null, 2)); return result;
   };

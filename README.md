@@ -146,6 +146,7 @@ Harness Node CLI: 계약 검사, 상태·예산·승인·증거 관리
 - **리팩토링:** 외부 입출력과 관측 가능한 동작을 보존하고 기능 변경과 분리합니다.
 - **기능 추가:** 수용 기준을 작은 검증 단위로 나누고 실패·경계 조건도 확인합니다.
 - **동작 증명과 리뷰:** 실행한 검증 결과를 남기고, [리뷰 스킬](skills/code-review/SKILL.md)은 경계값·부분 실패·경쟁 상태·계약 우회를 살핍니다. 코드·호출 경로·테스트 근거가 있는 결함만 findings로 보고하며 추측과 스타일 선호는 구분합니다. 리뷰 스킬 본문은 리뷰 유형/역할의 컨텍스트에만 추가합니다.
+- **구현 절차 선택:** 로컬 티켓의 `fix` → [재현 우선](skills/bugfix/SKILL.md), `refactor` → [동작 보존](skills/refactor/SKILL.md), `feat` → [수용 기준별 구현](skills/feature/SKILL.md) 중 하나를 불러옵니다. 관리형 개발 실행은 승인된 제목·목표의 한영 키워드가 한 종류에만 일치할 때 선택합니다. 기획·설계·리뷰에는 붙이지 않습니다. 이 세 절차는 개발 지침이며 `skill-eval --list-skills`의 diff 채점 대상과 다릅니다.
 
 ### 4대 국면과 7단계 세부 상태·역할(Role)·스킬(Skill) 매핑
 
@@ -340,6 +341,8 @@ Fingerprint는 승인한 입력과 실제 실행 대상이 달라졌는지 검�
 - **Worktree 격리:** 티켓별 branch와 `.worktrees/` 폴더를 분리하여 원본 작업 공간을 오염시키지 않습니다. (단, 파일시스템 격리이므로 DB·포트·외부 서비스 자원은 프로젝트 테스트 설정에서 분리해야 합니다.)
 - **Runner Lease와 시도 횟수 선기록:** 모델 호출/파일 변경 전에 시도 횟수를 먼저 저장하여 중단된 호출을 누락하지 않습니다.
 - **Commit SHA 기반 계보:** 선행 작업 의존성은 변하는 브랜치 이름 대신 기록된 commit SHA로 연결합니다. 동일 프로젝트의 다중 선행 브랜치 병합(fan-in)은 자동 merge하지 않고 별도 통합 티켓과 검증을 거칩니다.
+- **외부 마감:** `execution complete`는 현재 작업물과 검증 지문을 다시 비교합니다. 아직 끝나지 않은 후속 티켓이 있으면 선행 티켓의 관리형 커밋 증빙이 필요합니다. `--pr`은 외부 반영에 대한 사용자 기록이지 원격 병합 검사가 아닙니다. 기록된 커밋이 없는 검수 대기 티켓은 `execution review-ready <요청> --ticket <티켓> --reset-review`로 다시 검증합니다.
+- **기준점 갱신:** `execution sync-base`는 대상 전체를 사전 점검하고 이미 커밋이 기록된 브랜치는 재작성하지 않습니다. 변경할 티켓의 이전 검증을 먼저 무효화하고 성공한 작업부터 저장합니다. 중단·충돌 시 `execution status <요청>`과 해당 worktree의 `git status`를 확인하세요. 이전 성공분은 되돌리지 않으며 전체 성공 전에는 프로젝트 기준점을 갱신하지 않습니다.
 - **멀티에이전트(기본 OFF):** 단일 writer가 기본이며, multi-writer는 명시적 opt-in·겹치지 않는 `owned_paths`·동일 기준 SHA·격리 worktree를 요구합니다.
 
 ---
@@ -358,6 +361,20 @@ Fingerprint는 승인한 입력과 실제 실행 대상이 달라졌는지 검�
 ---
 
 ## 기록 검색과 다른 PC
+
+**검수에서 다음 작업으로.** 등록 프로젝트의 `history review`에서 수락할 때만 선택적으로 해결 메모를 남깁니다. 최근 검수에서 수락한 메모 중 제목·메모와 다음 작업의 핵심 단어가 겹치는 것을 최대 2건까지 선택합니다. 단순 수락 사유를 해결책으로 추정하지 않습니다.
+
+```sh
+node tools/harness-cli/index.js history review --project shop --request retry --ticket checkout --fingerprint <지문> --result accepted --reason "검증 결과 확인" --lesson "결제 재시도 전에 중복 방지 키 저장"
+node tools/harness-cli/index.js project context shop --bundle --query "결제 재시도"
+node tools/harness-cli/index.js history corrections --project shop
+node tools/harness-cli/index.js history corrections --project shop --approve <후보ID>
+node tools/harness-cli/index.js history corrections --project shop --revoke <후보ID>
+```
+
+- 같은 프로젝트의 서로 다른 요청·티켓 쌍 2개 이상에서 `changes-requested` 사유가 같으면 후보가 됩니다. 유니코드와 공백만 정규화합니다. 일반 대화는 수집하지 않습니다.
+- 후보 문구와 출처를 검토한 사람이 명시적으로 승인한 뒤에만 최근 승인 2건까지 프로젝트 공통 참고로 사용합니다. 철회는 다음 번들부터 적용됩니다. 승인·철회 내역은 로컬 이력 원장에만 보관하며 Git 승인이나 공통 정책을 변경하지 않습니다.
+- 메모와 교정 문구는 각 512바이트 이내로 비밀정보 없이 작성하세요. 관리형 실행과 `project context --bundle`의 티켓·검색어 조회에서만 참고 자료로 포함합니다. 필수 문서 뒤 남은 예산에서 총 2 KiB까지 사용하고, 위험 패턴이나 초과 항목은 건너뜁니다. `request generate`의 전송 승인 입력에는 자동 추가하지 않습니다.
 
 | 저장 위치 | 내용 |
 | --- | --- |

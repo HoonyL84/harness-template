@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { DETAIL_FILES, modeFiles, needsStackProfile } = require("./context-policy");
-const { isValidLocalTaskName, normalizeTaskName } = require("./task-format");
+const { extractTicketSection, isValidLocalTaskName, normalizeTaskName } = require("./task-format");
 
 const POLICY_FILES = ["AGENTS.md", ...["core-beliefs", "safety-contract"].map(name => `docs/design-docs/${name}.md`)];
 const PROJECT_FILES = ["docs/project/PLANS.md"];
@@ -29,8 +29,19 @@ function readSafe(root, relative) {
   return fs.readFileSync(absolute, "utf8").replace(/^\uFEFF/, "");
 }
 
+function developmentSkill(task, hint) {
+  const kind = extractTicketSection(task, ["유형", "Type"]).trim().replace(/^-\s*/, "").toLowerCase();
+  if (kind) return new Map([["fix", "bugfix"], ["feat", "feature"], ["refactor", "refactor"]]).get(kind);
+  const matches = [
+    ["bugfix", /\b(?:fix|bugfix|bug|regression)\b|버그|(?:오류|결함|에러)\s*(?:수정|해결)/i],
+    ["refactor", /\brefactor(?:ing)?\b|리팩터링|리팩토링/i],
+    ["feature", /\b(?:feat|feature|implement|add)\b|기능\s*(?:추가|구현)|신규\s*기능/i]
+  ].filter(([, pattern]) => pattern.test(hint));
+  return matches.length === 1 ? matches[0][0] : undefined;
+}
+
 /** Build bounded API/interactive context without truncating safety policies or the ticket. */
-function buildAgentContext(root, { type = "code", role, taskName, fullContext = false, maxBytes = MAX_BYTES, executionMode = "standard", stacks, includeProject = true } = {}) {
+function buildAgentContext(root, { type = "code", role, taskName, workHint = "", fullContext = false, maxBytes = MAX_BYTES, executionMode = "standard", stacks, includeProject = true } = {}) {
   if (!Number.isInteger(maxBytes) || maxBytes < 1024 || maxBytes > 1024 * 1024) throw new Error("Context maxBytes must be between 1024 and 1048576");
   const normalizedTask = taskName ? normalizeTaskName(taskName) : undefined;
   if (normalizedTask && !isValidLocalTaskName(normalizedTask)) throw new Error("Context task name must use safe kebab-case characters");
@@ -50,8 +61,12 @@ function buildAgentContext(root, { type = "code", role, taskName, fullContext = 
   if (type === "review" || role === "reviewer") files.push(...REVIEW_FILES);
   else omitted.push(...REVIEW_FILES.map(relative => ({ path: relative, reason: "review-not-requested" })));
   const taskPath = normalizedTask ? `.harness/tasks/active/${normalizedTask}.md` : null;
+  const task = taskPath ? readSafe(root, taskPath) : "";
+  if (["code", "default"].includes(type) && (!role || role === "implementer")) {
+    const skill = developmentSkill(task, workHint);
+    if (skill) files.push(`skills/${skill}/SKILL.md`);
+  }
   if (taskPath) {
-    const task = readSafe(root, taskPath);
     files.push(taskPath);
     const section = task.match(/^## Context Files\s*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m);
     for (const line of (section?.[1] || "").split(/\r?\n/)) {

@@ -39,12 +39,16 @@ All commands, integrations, recovery and experimental modes: help --all
   node tools/harness-cli/index.js request planning-review <id> --review-file <json>
   node tools/harness-cli/index.js request generate <id> --provider <openai|anthropic|gemini> [--model-tier standard|strong] [--live --approve-send --max-requests 1 --input-fingerprint <sha256>]
   node tools/harness-cli/index.js execution <prepare|advance|sync-base|review-ready|complete|status> <request-id>
+  node tools/harness-cli/index.js execution review-ready <request-id> --ticket <id> [--reset-review]
+  node tools/harness-cli/index.js execution complete <request-id> [--ticket <id>] --summary "..." [--pr <ref>] [--commit <sha>]
   node tools/harness-cli/index.js runner <run|reconcile|status|notify> <request-id> [--ticket <ticket-id>] [--max-attempts N] [--max-tickets N] [--full-context]
   node tools/harness-cli/index.js release request <request-id> [--ticket <id>] [--approval <id>] --summary "..." [--operation record|commit|push|merge]
   node tools/harness-cli/index.js release <approve|apply|consume> <request-id> --fingerprint <sha256>
   node tools/harness-cli/index.js release status <request-id>
   node tools/harness-cli/index.js deployment <record|list|show> [id] [--file <json>] [--project <id>] [--environment <name>] [--status <status>]
   node tools/harness-cli/index.js history <list|search|export|refresh|review|status|report|measure|map-check|audit-tasks> [--project id] [--request id] [--ticket id] [--ticket-kind development|planning|design]
+  node tools/harness-cli/index.js history review --project <id> --request <id> --ticket <id> --fingerprint <sha> --result accepted|changes-requested --reason "..." [--lesson "accepted only"]
+  node tools/harness-cli/index.js history corrections --project <id> [--approve <id> | --revoke <id>]
   node tools/harness-cli/index.js evidence add --file <json>
   node tools/harness-cli/index.js evidence search [--query <text>] [--project <id>] [--technology <name>] [--from <date>] [--to <date>] [--include-drafts]
   node tools/harness-cli/index.js evidence export [--format json]

@@ -25,6 +25,22 @@ function fixture(t) {
   return { root, put };
 }
 
+test("development loads only one trusted playbook, using local type before goal hints", t => {
+  const { root, put } = fixture(t);
+  const names = ["bugfix", "refactor", "feature"];
+  for (const name of names) put(`skills/${name}/SKILL.md`, name);
+  const skills = options => buildAgentContext(root, options).files.filter(file => file.startsWith("skills/"));
+  put(".harness/tasks/active/bug.md", "## 유형\nfix\n## 내용\n기능 추가");
+  assert.deepEqual(skills({ taskName: "bug", workHint: "기능 추가" }), ["skills/bugfix/SKILL.md"]);
+  for (const [workHint, name] of [["결제 중복 버그 수정", "bugfix"], ["Refactor module", "refactor"], ["검색 기능 추가", "feature"]]) {
+    assert.deepEqual(skills({ includeProject: false, workHint }), [`skills/${name}/SKILL.md`]);
+  }
+  for (const workHint of ["확인", "../private", "버그 수정 및 기능 추가"]) assert.deepEqual(skills({ workHint }), []);
+  assert.deepEqual(skills({ workHint: "fix regression", role: "reviewer" }), ["skills/code-review/SKILL.md"]);
+  assert.deepEqual(skills({ type: "docs", workHint: "refactor" }), []);
+  assert.deepEqual(skills({ role: "architect", workHint: "refactor" }), []);
+});
+
 test("central contexts retain safety and select mode/stack independently of role", t => {
   const { root } = fixture(t);
   for (const stacks of [["node"], ["gradle"], ["maven"]]) {

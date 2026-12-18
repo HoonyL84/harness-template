@@ -637,6 +637,8 @@ const commandRunner = createAgentRunnerCommand({
   parseArgs,
   invokeAgent: (prompt, ticket) => commandRunAgent([...taskAgentOptions(ticket), prompt],
     {
+      title: ticket.title,
+      goal: ticket.goal,
       project_id: ticket.project_id,
       request_id: ticket.request_id,
       ticket_id: ticket.ticket_id,

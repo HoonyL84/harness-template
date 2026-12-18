@@ -212,6 +212,8 @@ test("Korean local ticket names and plain sections work across CLI, audit, histo
   fs.writeFileSync(path.join(f.root, "docs/design-docs/core-beliefs.md"), "# Beliefs\n");
   fs.writeFileSync(path.join(f.root, "docs/design-docs/safety-contract.md"), "# Safety\n");
   fs.writeFileSync(path.join(f.root, "docs/design-docs/tech-stack.md"), "# Stack\n");
+  fs.mkdirSync(path.join(f.root, "skills/feature"), { recursive: true });
+  fs.writeFileSync(path.join(f.root, "skills/feature/SKILL.md"), "# Feature\n");
   const git = spawnSync("git", ["init", "-b", "codex/korean-ticket"], { cwd: f.root, encoding: "utf8" });
   assert.equal(git.status, 0, git.stderr);
   const env = { ...process.env, HARNESS_OFFLINE: "true" }; delete env.NODE_V8_COVERAGE;
@@ -240,6 +242,7 @@ test("Korean local ticket names and plain sections work across CLI, audit, histo
   assert.throws(() => appendHistory(f.root, { project_id: "ad-server", ticket_id: "대시보드-업무표시", kind: "COMPLETION_EVIDENCE" }), /kebab-case/);
 
   const bundle = buildAgentContext(f.root, { taskName: "대시보드-업무표시" });
+  assert.ok(bundle.files.includes("skills/feature/SKILL.md"));
   assert.ok(bundle.files.includes(".harness/tasks/active/대시보드-업무표시.md"));
 
   const blocked = blockActiveTask({ root: f.root, taskId: "대시보드-업무표시", failedStep: { command: "npm", stepArgs: ["test"], label: "test", stderr: "boom" }, reason: "failed" });
