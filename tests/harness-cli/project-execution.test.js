@@ -177,7 +177,7 @@ function parseExecutionTestArgs(args) {
   return { positional, options };
 }
 
-function setupMultiProjectFixture(root) {
+function setupMultiProjectFixture(root, dependsOn = ["first"]) {
   const projectPath = path.join(root, "repo-ads");
   fs.mkdirSync(projectPath, { recursive: true });
   const profile = {
@@ -202,7 +202,7 @@ function setupMultiProjectFixture(root) {
     profiles: { ads: profile },
     tickets: [
       { ticket_id: "first", project_id: "ads", goal: "First step" },
-      { ticket_id: "second", project_id: "ads", goal: "Second step", depends_on: ["first"] }
+      { ticket_id: "second", project_id: "ads", goal: "Second step", depends_on: dependsOn }
     ]
   }));
   const state = buildExecutionState(plan, root);
@@ -225,6 +225,52 @@ function setupMultiProjectFixture(root) {
   assert.ok(crypto.createHash("sha256"));
   return { projectPath, profile, plan, state };
 }
+
+test("batch sync preflights every worktree and persists progress across a late conflict", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-sync-batch-"));
+  const { projectPath, state } = setupMultiProjectFixture(root, []);
+  const file = path.join(root, ".harness/local/executions/demo.json");
+  const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
+  const [first, second] = state.tickets;
+  fs.mkdirSync(second.worktree, { recursive: true });
+  for (const ticket of state.tickets) Object.assign(ticket, {
+    status: "REVIEW_READY", base_commit: "base000", verification: { content_fingerprint: "old" }
+  });
+  fs.writeFileSync(file, JSON.stringify(state));
+  let dirty = true;
+  const rebased = [];
+  const command = createExecutionCommand({
+    root, parseArgs: parseExecutionTestArgs, log: () => {},
+    runGit(args, cwd) {
+      if (args[0] === "rebase" && args[1] !== "--abort") {
+        const during = read().tickets.find(t => t.worktree === cwd);
+        assert.equal(during.status, "BLOCKED");
+        assert.equal(during.verification, undefined);
+        rebased.push(cwd);
+        return { status: cwd === second.worktree ? 1 : 0 };
+      }
+      const stdout = {
+        "rev-parse --show-toplevel": projectPath, "rev-parse HEAD": "base111",
+        "branch --show-current": cwd === projectPath ? "main" : state.tickets.find(t => t.worktree === cwd).branch,
+        "status --porcelain=v1 --untracked-files=all": dirty && cwd === second.worktree ? " M file" : ""
+      };
+      return { status: 0, stdout: stdout[args.join(" ")] || "" };
+    }
+  });
+  const sync = () => command(["sync-base", "demo", "--reset-review"]);
+  assert.throws(sync, /clean ticket worktree/);
+  assert.deepEqual(rebased, []);
+  assert.equal(read().tickets[0].status, "REVIEW_READY");
+  dirty = false;
+  assert.throws(sync, /Rebase conflict/);
+  assert.deepEqual(rebased, [first.worktree, second.worktree]);
+  const result = read();
+  assert.equal(result.tickets[0].base_commit, "base111");
+  assert.equal(result.tickets[0].status, "PREPARED");
+  assert.equal(result.tickets[0].verification, undefined);
+  assert.equal(result.tickets[1].base_commit, "base000");
+  assert.equal(result.synced_project_snapshots?.ads, undefined);
+});
 
 test("execution sync-base rebases clean worktrees, handles conflicts, and guards REVIEW_READY", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-sync-base-"));
@@ -289,12 +335,38 @@ test("execution sync-base rebases clean worktrees, handles conflicts, and guards
   assert.equal(resynced.tickets[0].verification, undefined);
 });
 
+test("external closure rejects stale verification and cannot strand a waiting dependent", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-complete-dependency-"));
+  setupMultiProjectFixture(root);
+  let fingerprint = "original";
+  const command = createExecutionCommand({
+    root, parseArgs: parseExecutionTestArgs, reviewFingerprint: () => fingerprint,
+    runCommand: () => ({ status: 0 }), runGit: () => ({ status: 0 }),
+    tokenizeCommand: v => v.split(" "), log: () => {}
+  });
+  command(["review-ready", "demo", "--ticket", "first"]);
+  const complete = (...evidence) => command(["complete", "demo", "--ticket", "first", "--summary", "done", ...evidence]);
+  fingerprint = "changed";
+  assert.throws(() => complete("--pr", "#1"), /changed after verification/);
+  fingerprint = "original";
+  assert.throws(() => complete("--pr", "#1"), /managed commit.*second/);
+  assert.throws(() => complete("--commit", "deadbee"), /managed commit.*second/);
+  assert.equal(command(["status", "demo"]).tickets[0].status, "REVIEW_READY");
+  fingerprint = "changed";
+  const review = ["review-ready", "demo", "--ticket", "first"];
+  assert.throws(() => command(review), /PREPARED/);
+  const rechecked = command([...review, "--reset-review"]);
+  assert.equal(rechecked.tickets[0].verification.content_fingerprint, "changed");
+});
+
 test("execution complete records external PR merge evidence and transitions state to COMPLETED", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-complete-"));
   const { projectPath } = setupMultiProjectFixture(root);
   const current = JSON.parse(fs.readFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), "utf8"));
   current.tickets[1].status = "PREPARED";
   current.tickets[1].base_commit = "base000";
+  current.tickets[0].committed_sha = "deadbee";
+  current.tickets[0].release_history = [{ operation: "commit", commit: "deadbee" }];
   fs.mkdirSync(current.tickets[1].worktree, { recursive: true });
   fs.writeFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), JSON.stringify(current));
 

@@ -185,6 +185,7 @@ function createAgentApiCommands({
       type,
       role,
       taskName: localTicket,
+      workHint: attribution ? [attribution.title, attribution.goal].join(" ") : prompt,
       executionMode: options["execution-mode"] || "standard",
       includeProject: !attribution,
       fullContext: Boolean(options["full-context"] || attribution?.full_context)

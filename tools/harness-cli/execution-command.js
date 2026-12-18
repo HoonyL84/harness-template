@@ -33,6 +33,8 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
     requireRequestReady(plan, profiles);
     return { plan, registry, profiles };
   };
+  const hasManagedCommit = ticket => ticket.committed_sha && ticket.release_history?.some(
+    entry => entry.operation === "commit" && entry.commit === ticket.committed_sha);
   const prepareTicket = (ticket, state, registry, profiles) => {
     const readiness = dependencyReadiness(ticket, state);
     if (!readiness.ready) {
@@ -52,8 +54,7 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
     for (const dependency of readiness.dependencies) {
       const dependencyProject = registry.projects[dependency.project_id];
       if (!dependencyProject) throw new Error(`Unknown dependency project: ${dependency.project_id}`);
-      const recorded = dependency.release_history?.some((entry) => entry.operation === "commit" && entry.commit === dependency.committed_sha);
-      if (!recorded) throw new Error(`Dependency commit lacks managed release evidence: ${dependency.ticket_id}`);
+      if (!hasManagedCommit(dependency)) throw new Error(`Dependency commit lacks managed release evidence: ${dependency.ticket_id}`);
       requireGitSuccess(["cat-file", "-e", `${dependency.committed_sha}^{commit}`], dependencyProject.path);
     }
     const syncedSnapshot = state.synced_project_snapshots?.[ticket.project_id] || null;
@@ -90,7 +91,7 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
       return found;
     });
   };
-  const syncTicketBase = (ticket, diagnosis, resetReview) => {
+  const needsBaseSync = (ticket, diagnosis, resetReview) => {
     if (ticket.status === "COMPLETED") return false;
     if (["BLOCKED", "RUNNING", "VERIFYING"].includes(ticket.status)) {
       throw new Error(`Cannot sync-base ticket in ${ticket.status} state: ${ticket.ticket_id}`);
@@ -103,23 +104,13 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
       }
     }
     if (ticket.base_commit === diagnosis.head) return false;
+    if (ticket.committed_sha) throw new Error(`Cannot rewrite a recorded commit during sync-base: ${ticket.ticket_id}`);
     if (!fs.existsSync(ticket.worktree)) throw new Error(`Worktree missing for sync-base: ${ticket.worktree}`);
     if (requireGitSuccess(["status", "--porcelain=v1", "--untracked-files=all"], ticket.worktree)) {
       throw new Error(`Sync-base requires a clean ticket worktree: ${ticket.ticket_id}`);
     }
     const branch = requireGitSuccess(["branch", "--show-current"], ticket.worktree);
     if (branch !== ticket.branch) throw new Error(`Sync-base branch mismatch for ${ticket.ticket_id}: ${branch}`);
-    const rebase = runGit(["rebase", diagnosis.head], ticket.worktree);
-    if (rebase.error || rebase.status !== 0) {
-      runGit(["rebase", "--abort"], ticket.worktree);
-      throw new Error(`Rebase conflict syncing ${ticket.ticket_id} onto ${diagnosis.head}; resolve manually or inspect branch`);
-    }
-    ticket.base_commit = diagnosis.head;
-    if (ticket.status === "REVIEW_READY" && resetReview) {
-      ticket.status = "PREPARED";
-      delete ticket.verification;
-      ticket.error = null;
-    }
     return true;
   };
   const parseClosureEvidence = (options) => {
@@ -150,31 +141,38 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
       const plan = readPlan(path.join(local, "requests", `${id}.json`), { fresh: false });
       const registry = readRegistry(path.join(local, "projects.json"));
       return withFileLock(`${file}.operation`, () => {
-        const current = readJson(file, null);
-        if (!current) throw new Error(`Unknown execution: ${id}`);
-        assertExecutionMatchesPlan(current, plan, root);
-        const selected = options.ticket
-          ? selectTickets(current, options.ticket)
-          : current.tickets.filter((ticket) => ticket.status !== "COMPLETED");
-        if (selected.length === 0) throw new Error(`All tickets are already COMPLETED for ${id}`);
-        for (const ticket of selected) {
-          if (ticket.status !== "REVIEW_READY" || !ticket.verification?.content_fingerprint) {
-            throw new Error(`Ticket must be REVIEW_READY with verification evidence before completion: ${ticket.ticket_id}`);
-          }
-          if (Array.isArray(ticket.verification.results) && ticket.verification.results.some((item) => item.status !== 0)) {
-            throw new Error(`Ticket verification did not pass: ${ticket.ticket_id}`);
-          }
-          if (evidence.commit) {
-            const project = registry.projects[ticket.project_id];
-            if (project?.path && fs.existsSync(project.path)) {
-              requireGitSuccess(["cat-file", "-e", `${evidence.commit}^{commit}`], project.path);
-            }
-          }
-        }
+        let completedCount;
         const now = new Date().toISOString();
         const updated = updateJsonLocked(file, null, (state) => {
-          const targets = selectTickets(state, options.ticket || selected.map((ticket) => ticket.ticket_id).join(","));
+          if (!state) throw new Error(`Unknown execution: ${id}`);
+          assertExecutionMatchesPlan(state, plan, root);
+          const targets = options.ticket
+            ? selectTickets(state, options.ticket)
+            : state.tickets.filter((ticket) => ticket.status !== "COMPLETED");
+          completedCount = targets.length;
+          if (!targets.length) throw new Error(`All tickets are already COMPLETED for ${id}`);
           for (const ticket of targets) {
+            if (ticket.status !== "REVIEW_READY" || !ticket.verification?.content_fingerprint) {
+              throw new Error(`Ticket must be REVIEW_READY with verification evidence before completion: ${ticket.ticket_id}`);
+            }
+            if (Array.isArray(ticket.verification.results) && ticket.verification.results.some((item) => item.status !== 0)) {
+              throw new Error(`Ticket verification did not pass: ${ticket.ticket_id}`);
+            }
+            if (reviewFingerprint(ticket.worktree) !== ticket.verification.content_fingerprint) {
+              const next = ticket.committed_sha ? "inspect the recorded commit and worktree" :
+                `run execution review-ready ${id} --ticket ${ticket.ticket_id} --reset-review`;
+              throw new Error(`Worktree changed after verification: ${ticket.ticket_id}; ${next}`);
+            }
+            const dependent = state.tickets.find(t => t.status !== "COMPLETED" && !targets.includes(t)
+              && t.depends_on.includes(ticket.ticket_id));
+            if (dependent && !hasManagedCommit(ticket)) {
+              throw new Error(`Record a managed commit for ${ticket.ticket_id} before external closure; required by ${dependent.ticket_id}`);
+            }
+            if (evidence.commit) {
+              const project = registry.projects[ticket.project_id];
+              if (!project?.path || !fs.existsSync(project.path)) throw new Error(`Cannot verify commit for missing project: ${ticket.project_id}`);
+              requireGitSuccess(["cat-file", "-e", `${evidence.commit}^{commit}`], project.path);
+            }
             ticket.status = "COMPLETED";
             ticket.completed_at = now;
             if (evidence.commit && !ticket.committed_sha) ticket.committed_sha = evidence.commit;
@@ -187,7 +185,7 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
           }
           return finalizeExecutionState(state, now);
         });
-        log(`[${updated.status}] Completed ${selected.length} ticket(s) for ${id}`);
+        log(`[${updated.status}] Completed ${completedCount} ticket(s) for ${id}`);
         return updated;
       }, { ttlMs: 120_000 });
     }
@@ -213,15 +211,42 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
           }
           diagnoses[projectId] = diagnosis;
         }
-        const resetReview = Boolean(options["reset-review"]);
-        let syncedCount = 0;
+        const resetReview = options["reset-review"] === true;
+        const pending = selected.filter(t => needsBaseSync(t, diagnoses[t.project_id], resetReview));
         const now = new Date().toISOString();
-        const updated = updateJsonLocked(file, null, (state) => {
-          const targets = selectTickets(state, options.ticket);
-          for (const ticket of targets) {
-            const diagnosis = diagnoses[ticket.project_id];
-            if (diagnosis && syncTicketBase(ticket, diagnosis, resetReview)) syncedCount += 1;
+        // Git effects cannot roll back with a JSON transaction. Invalidate before
+        // rebasing and checkpoint each success before touching the next branch.
+        for (const target of pending) {
+          const diagnosis = diagnoses[target.project_id];
+          const checkpoint = change => updateJsonLocked(file, null, state => {
+            assertExecutionMatchesPlan(state, plan, root);
+            const [ticket] = selectTickets(state, target.ticket_id);
+            change(ticket);
+            return finalizeExecutionState(state);
+          });
+          checkpoint(ticket => {
+            if (!needsBaseSync(ticket, diagnosis, resetReview)) throw new Error(`Sync target changed: ${ticket.ticket_id}`);
+            ticket.status = "BLOCKED";
+            delete ticket.verification;
+            ticket.error = "Sync-base in progress or interrupted; inspect the worktree before resuming";
+          });
+          const rebase = runGit(["rebase", diagnosis.head], target.worktree);
+          if (rebase.error || rebase.status !== 0) {
+            const abort = runGit(["rebase", "--abort"], target.worktree);
+            const message = `Rebase conflict syncing ${target.ticket_id} onto ${diagnosis.head}; inspect branch`;
+            checkpoint(ticket => {
+              if (!abort.error && abort.status === 0) ticket.status = "PREPARED";
+              ticket.error = ticket.status === "BLOCKED" ? message + "; abort failed" : message;
+            });
+            throw new Error(message);
           }
+          checkpoint(ticket => {
+            ticket.status = "PREPARED";
+            ticket.error = null;
+            ticket.base_commit = diagnosis.head;
+          });
+        }
+        const updated = updateJsonLocked(file, null, (state) => {
           state.synced_project_snapshots = {
             ...(state.synced_project_snapshots || {}),
             ...Object.fromEntries(Object.entries(diagnoses).map(([projectId, diagnosis]) => [projectId, {
@@ -232,7 +257,7 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
           };
           return finalizeExecutionState(state, now);
         });
-        log(`[${updated.status}] Synced ${syncedCount} worktree(s) for ${id}`);
+        log(`[${updated.status}] Synced ${pending.length} worktree(s) for ${id}`);
         return updated;
       }, { ttlMs: 120_000 });
     }
@@ -246,16 +271,18 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
         if (!state) throw new Error(`Unknown execution: ${id}`);
         const ticket = state.tickets.find((item) => item.ticket_id === options.ticket);
         if (!ticket) throw new Error(`Unknown execution ticket: ${options.ticket}`);
-        if (ticket.status !== "PREPARED") throw new Error(`Ticket must be PREPARED before review: ${ticket.ticket_id}`);
+        const recheck = options["reset-review"] === true && ticket.status === "REVIEW_READY" && !ticket.committed_sha;
+        if (ticket.status !== "PREPARED" && !recheck) throw new Error(`Ticket must be PREPARED before review: ${ticket.ticket_id}`);
         const incompleteDependencies = (ticket.depends_on || []).filter((dependency) => {
           const depTicket = state.tickets.find((item) => item.ticket_id === dependency);
-          return !depTicket?.committed_sha && depTicket?.status !== "COMPLETED";
+          return !depTicket?.committed_sha;
         });
         if (incompleteDependencies.length > 0) throw new Error(`Ticket dependencies are not committed: ${incompleteDependencies.join(", ")}`);
         if (!isArtifactTicket(ticket) && (!Array.isArray(ticket.verification_commands) || ticket.verification_commands.length === 0)) {
           throw new Error(`Ticket has no verification commands: ${ticket.ticket_id}`);
         }
         ticket.status = "VERIFYING";
+        delete ticket.verification;
         ticket.verification_lease = leaseId;
         ticket.verification_owner = createVerificationOwner();
         state.status = "IN_PROGRESS";
