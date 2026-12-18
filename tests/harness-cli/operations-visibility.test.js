@@ -364,3 +364,59 @@ test("dashboard shows pending Atlassian ticket target and summary without exposi
   assert.equal(text.includes("private"), false);
   assert.equal(JSON.stringify(report.recovery).includes("private"), false);
 });
+
+test("dashboard --project filters overview, requests, executions, releases and outbox entries", async t => {
+  const f = fixture(t);
+  f.save(".harness/local/projects.json", {
+    schema_version: "1.0",
+    projects: { alpha: { path: f.root }, beta: { path: f.root } }
+  });
+  f.save(".harness/local/bootstraps/b-alpha.json", { bootstrap_id: "b-alpha", project_id: "alpha", status: "PENDING", fingerprint: "fp-a" });
+  f.save(".harness/local/bootstraps/b-beta.json", { bootstrap_id: "b-beta", project_id: "beta", status: "PENDING", fingerprint: "fp-b" });
+  f.save(".harness/local/requests/req-alpha.json", { request_id: "req-alpha", status: "APPROVED", goal: "Alpha plan", tickets: [{ ticket_id: "t-a", project_id: "alpha", title: "알파 작업" }] });
+  f.save(".harness/local/requests/req-beta.json", { request_id: "req-beta", status: "APPROVED", goal: "Beta plan", tickets: [{ ticket_id: "t-b", project_id: "beta", title: "베타 작업" }] });
+  f.save(".harness/local/executions/exec-alpha.json", { request_id: "exec-alpha", status: "REVIEW_READY", goal: "Alpha exec", tickets: [{ ticket_id: "ea", project_id: "alpha", status: "REVIEW_READY", title: "알파 실행" }] });
+  f.save(".harness/local/executions/exec-beta.json", { request_id: "exec-beta", status: "REVIEW_READY", goal: "Beta exec", tickets: [{ ticket_id: "eb", project_id: "beta", status: "REVIEW_READY", title: "베타 실행" }] });
+  f.save(".harness/local/releases/rel-alpha.json", { approval_id: "rel-alpha", request_id: "exec-alpha", status: "PENDING", fingerprint: "ra", tickets: [{ ticket_id: "ea", project_id: "alpha" }] });
+  f.save(".harness/local/releases/rel-beta.json", { approval_id: "rel-beta", request_id: "exec-beta", status: "PENDING", fingerprint: "rb", tickets: [{ ticket_id: "eb", project_id: "beta" }] });
+  f.save(".harness/local/atlassian/outbox.json", {
+    entries: [
+      { id: "out-alpha", project_id: "alpha", ticket_id: "ea", service: "jira", operation: "create", status: "PENDING", payload: { fields: { project: { key: "ALP" }, summary: "[alpha] 알파" } } },
+      { id: "out-beta", project_id: "beta", ticket_id: "eb", service: "jira", operation: "create", status: "PENDING", payload: { fields: { project: { key: "BET" }, summary: "[beta] 베타" } } }
+    ]
+  });
+  const valueParseArgs = args => {
+    const positional = [], options = {};
+    for (let i = 0; i < args.length; i++) {
+      if (args[i].startsWith("--")) {
+        const key = args[i].slice(2);
+        options[key] = i + 1 < args.length && !args[i + 1].startsWith("--") ? args[++i] : true;
+      } else positional.push(args[i]);
+    }
+    return { positional, options };
+  };
+  let text = "";
+  const gitCalls = [];
+  const commands = createControlPlaneCommands({
+    root: f.root, parseArgs: valueParseArgs, reviewFingerprint: () => "x",
+    runGit: (_args, cwd) => { gitCalls.push(cwd); return { status: 0, stdout: "" }; },
+    log: s => { text = s; }, notify: () => {}, fetchImpl: () => { throw Error("no network"); }, env: {}
+  });
+  const filtered = await commands.dashboard(["--project", "alpha"]);
+  assert.equal(filtered.project_filter, "alpha");
+  assert.deepEqual(filtered.overview.projects.map(p => p.project_id), ["alpha"]);
+  assert.equal(gitCalls.length, 1);
+  assert.deepEqual(filtered.bootstraps.map(b => b.bootstrap_id), ["b-alpha"]);
+  assert.deepEqual(filtered.requests.map(r => r.request_id), ["req-alpha"]);
+  assert.deepEqual(filtered.executions.map(e => e.request_id), ["exec-alpha"]);
+  assert.deepEqual(filtered.releases.map(r => r.approval_id), ["rel-alpha"]);
+  assert.deepEqual(filtered.recovery.publications.map(p => p.id), ["out-alpha"]);
+  assert.match(text, /Projects: alpha=clean/);
+  assert.equal(text.includes("beta"), false);
+
+  const unfiltered = await commands.dashboard([]);
+  assert.equal("project_filter" in unfiltered, false);
+  assert.deepEqual(unfiltered.overview.projects.map(p => p.project_id), ["alpha", "beta"]);
+  await assert.rejects(commands.dashboard(["--project"]), /Usage: dashboard/);
+  await assert.rejects(commands.dashboard(["--project", "../bad"]), /kebab-case/);
+});

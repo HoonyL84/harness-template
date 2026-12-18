@@ -72,7 +72,7 @@ test("manual design review checks artifacts without fake test pass and records h
   const report = history(["report", ...scope]); assert.equal(report.ticket_kind, "design"); assert.equal(report.review, null); assert.match(report.acceptance[0].evidence_status, /human-review-required/);
   const review = history(["review", ...scope, "--fingerprint", ticket.verification.content_fingerprint, "--result", "accepted", "--reason", "Fixture decision, not actual user acceptance"]); assert.equal(review.status, "accepted");
   assert.equal(history(["list", "--ticket-kind", "design"])[0].ticket_kind, "design");
-  writeJsonAtomic(path.join(f.local, "atlassian.json"), {}); const result = captureFollowups(f.root).entries.find(entry => entry.kind === "confluence-result");
+  writeJsonAtomic(path.join(f.local, "atlassian.json"), { confluence_projects: { demo: { space_id: "10", parent_id: "11" } } }); const result = captureFollowups(f.root).entries.find(entry => entry.kind === "confluence-result");
   assert.equal(result.fact.status, "COMPLETED"); assert.match(summaryInput(result).summary, /Open Questions/);
   f.saveDocument(document + "\nChanged after review\n"); assert.throws(() => history(["review", ...scope, "--fingerprint", ticket.verification.content_fingerprint, "--result", "accepted", "--reason", "stale"]), /(?:content|evidence) changed/);
   assert.equal(history(["report", ...scope]).review, null);
@@ -119,15 +119,16 @@ test("stored artifact tampering cannot be accepted or published against unchange
   const { assertFollowup, bindFollowup } = require("../../tools/harness-cli/operations-followup");
   const f = fixture(t); f.saveDocument(); const ready = f.execution(["review-ready", "plan-work", "--ticket", "concept"]);
   const history = createHistoryCommand(f.options), scope = ["--project", "demo", "--request", "plan-work", "--ticket", "concept"];
-  writeJsonAtomic(path.join(f.local, "atlassian.json"), {});
-  const entry = captureFollowups(f.root).entries.find(e => e.kind === "confluence-result"), binding = bindFollowup(f.root, entry.id, {});
-  assert.doesNotThrow(() => assertFollowup(f.root, binding, {}, fingerprint));
+  const atlassianConfig = { confluence_projects: { demo: { space_id: "10", parent_id: "11" } } };
+  writeJsonAtomic(path.join(f.local, "atlassian.json"), atlassianConfig);
+  const entry = captureFollowups(f.root).entries.find(e => e.kind === "confluence-result"), binding = bindFollowup(f.root, entry.id, atlassianConfig);
+  assert.doesNotThrow(() => assertFollowup(f.root, binding, atlassianConfig, fingerprint));
   const changed = JSON.parse(JSON.stringify(ready)); changed.tickets[0].verification.artifacts[0].content += "\nUnreviewed injected text\n";
   writeJsonAtomic(path.join(f.local, "executions/plan-work.json"), changed);
   assert.throws(() => history(["review", ...scope, "--fingerprint", ready.tickets[0].verification.content_fingerprint, "--result", "accepted", "--reason", "snapshot tampered"]), /evidence changed/);
   assert.equal(history(["report", ...scope]).content_current, false);
   captureFollowups(f.root); const newEntry = captureFollowups(f.root).entries.find(e => e.kind === "confluence-result" && e.status !== "SUPERSEDED");
-  assert.throws(() => assertFollowup(f.root, bindFollowup(f.root, newEntry.id, {}), {}, fingerprint), /evidence changed/);
+  assert.throws(() => assertFollowup(f.root, bindFollowup(f.root, newEntry.id, atlassianConfig), atlassianConfig, fingerprint), /evidence changed/);
 });
 
 test("approved context refs are enforced in manual review, CLI preview and before any model retry", async t => {

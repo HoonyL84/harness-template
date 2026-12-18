@@ -434,3 +434,42 @@ test("changed Jira inputs reject queued follow-up before POST and changes-reques
   f.history(["review", "--project", "demo", "--request", "work", "--ticket", "feature", "--fingerprint", "verified", "--result", "changes-requested", "--reason", "needs correction"]);
   assert.ok((await f.operations(["audit"])).every(e => e.fact.status === "CHANGES_REQUESTED"));
 });
+
+test("captureFollowups skips unmapped services/projects and supersedes stale unmapped drafts", async t => {
+  const f = fixture(t);
+  await f.prepareState("REVIEW_READY");
+  f.saveStateExtra ??= (name, state) => writeJsonAtomic(path.join(f.local, "executions", `${name}.json`), state);
+  f.saveStateExtra("unmapped-req", {
+    schema_version: "1.0",
+    request_id: "unmapped-req",
+    status: "REVIEW_READY",
+    tickets: [{ ticket_id: "t-unmapped", project_id: "local-only", goal: "No atlassian mapping", status: "REVIEW_READY", worktree: f.root, runner: { attempts: 0 } }]
+  });
+  f.saveStateExtra("jira-only-req", {
+    schema_version: "1.0",
+    request_id: "jira-only-req",
+    status: "REVIEW_READY",
+    tickets: [{ ticket_id: "t-jira", project_id: "jira-only", goal: "Jira only mapping", status: "REVIEW_READY", worktree: f.root, runner: { attempts: 0 } }]
+  });
+  // Seed a stale unmapped draft before updating config/auditing to verify cleanup to SUPERSEDED.
+  writeJsonAtomic(path.join(f.local, "followups.json"), {
+    entries: [{
+      id: "0".repeat(64),
+      kind: "jira-status",
+      fact: { request_id: "unmapped-req", ticket_id: "t-unmapped", project_id: "local-only", status: "REVIEW_READY" },
+      evidence_hash: "1".repeat(64),
+      status: "DRAFT",
+      created_at: "2026-12-01T00:00:00.000Z"
+    }]
+  });
+  f.config.jira_projects["jira-only"] = "JONLY";
+  f.saveConfig();
+
+  const active = await f.operations(["audit"]);
+  assert.equal(active.some(e => e.fact.project_id === "local-only"), false);
+  const jiraOnly = active.filter(e => e.fact.project_id === "jira-only");
+  assert.deepEqual(jiraOnly.map(e => e.kind), ["jira-status"]);
+  assert.equal(active.filter(e => e.fact.project_id === "demo").length, 2);
+  const stored = readJson(path.join(f.local, "followups.json"));
+  assert.equal(stored.entries.find(e => e.id === "0".repeat(64)).status, "SUPERSEDED");
+});
