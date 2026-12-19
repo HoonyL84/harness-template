@@ -473,3 +473,54 @@ test("captureFollowups skips unmapped services/projects and supersedes stale unm
   const stored = readJson(path.join(f.local, "followups.json"));
   assert.equal(stored.entries.find(e => e.id === "0".repeat(64)).status, "SUPERSEDED");
 });
+
+test("compositional: accepted review stays COMPLETED across managed commit and external closure before publication", async t => {
+  const { createExecutionCommand } = require("../../tools/harness-cli/execution-command");
+  const f = fixture(t);
+  await f.link();
+  await f.prepareState("REVIEW_READY");
+  f.history(["review", "--project", "demo", "--request", "work", "--ticket", "feature", "--fingerprint", "verified", "--result", "accepted", "--reason", "looks good"]);
+
+  const beforeCommit = await f.operations(["audit"]);
+  assert.equal(beforeCommit.length, 2);
+  assert.ok(beforeCommit.every(e => e.fact.status === "COMPLETED" && e.fact.review_id));
+
+  const control = createControlPlaneCommands({
+    ...f,
+    notify: async () => ({ sent: 0 }),
+    runGit: (args) => {
+      if (args[0] === "commit") f.setLive("committed-fingerprint");
+      if (args[0] === "branch") return { status: 0, stdout: "codex/work/feature\n" };
+      if (args[0] === "status") return { status: 0, stdout: " M src/feature.js\n" };
+      if (args[0] === "rev-parse") return { status: 0, stdout: "deadbeef1234567890\n" };
+      return { status: 0, stdout: "" };
+    }
+  });
+  const rel = await control.release(["request", "work", "--approval", "commit-1", "--summary", "commit feature", "--operation", "commit", "--message", "feat: feature"]);
+  await control.release(["approve", "commit-1", "--fingerprint", rel.fingerprint]);
+  await control.release(["apply", "commit-1", "--fingerprint", rel.fingerprint]);
+
+  const afterCommit = await f.operations(["audit"]);
+  assert.equal(afterCommit.length, 2);
+  assert.ok(afterCommit.every(e => e.fact.status === "COMPLETED"), "managed commit must not regress COMPLETED back to REVIEW_READY");
+  assert.deepEqual(afterCommit.map(e => e.id).sort(), beforeCommit.map(e => e.id).sort());
+
+  const execution = createExecutionCommand({
+    ...f,
+    runCommand: () => ({ status: 0 }),
+    tokenizeCommand: (v) => v.split(" "),
+    runGit: (args) => (args[0] === "cat-file" ? { status: 0 } : { status: 0, stdout: "" })
+  });
+  execution(["complete", "work", "--ticket", "feature", "--summary", "Merged PR #10", "--pr", "#10", "--commit", "deadbeef"]);
+
+  const afterClose = await f.operations(["audit"]);
+  assert.equal(afterClose.length, 2);
+  assert.ok(afterClose.every(e => e.fact.status === "COMPLETED" && e.status !== "SUPERSEDED"));
+
+  for (const intent of afterClose) {
+    await f.operations(["prepare", intent.id]);
+  }
+  await f.publish();
+  const published = await f.operations(["audit"]);
+  assert.ok(published.every(e => e.publication_status === "SYNCED"));
+});

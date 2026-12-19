@@ -13,6 +13,8 @@ function buildExecutionState(plan, root, now = new Date().toISOString()) {
     ...(ticket.title ? { title: ticket.title } : {}),
     ticket_kind: normalizeTicketKind(ticket.ticket_kind),
     ...ticketRiskMetadata(ticket),
+    ...(ticket.fast_track === true ? { fast_track: true } : {}),
+    ...(Array.isArray(ticket.owned_paths) && ticket.owned_paths.length > 0 ? { owned_paths: [...ticket.owned_paths] } : {}),
     deliverables: [...(ticket.deliverables || [])],
     ...(ticket.priority !== undefined ? { priority: ticket.priority } : {}),
     ...(ticket.source ? { source: { ...ticket.source }, planning_status: ticket.planning_status } : {}),
@@ -102,6 +104,8 @@ function assertExecutionMatchesPlan(state, plan, root) {
     const ticket = state.tickets.find((item) => item.ticket_id === expectedTicket.ticket_id);
     if (!ticket) throw new Error(`Execution ticket changed after planning: ${expectedTicket.ticket_id}`);
     if (JSON.stringify(ticketRiskMetadata(ticket)) !== JSON.stringify(ticketRiskMetadata(expectedTicket))) throw new Error(`Execution risk changed after planning: ${ticket.ticket_id}`);
+    if (Boolean(ticket.fast_track) !== Boolean(expectedTicket.fast_track)) throw new Error(`Execution fast_track changed after planning: ${ticket.ticket_id}`);
+    if (JSON.stringify(ticket.owned_paths || []) !== JSON.stringify(expectedTicket.owned_paths || [])) throw new Error(`Execution owned_paths changed after planning: ${ticket.ticket_id}`);
     if (normalizeTicketKind(ticket.ticket_kind) !== expectedTicket.ticket_kind || JSON.stringify(ticket.deliverables || []) !== JSON.stringify(expectedTicket.deliverables)) throw new Error(`Execution ticket kind/deliverables changed after planning: ${ticket.ticket_id}`);
     if (JSON.stringify(normalizeContextRefs(ticket.context_refs)) !== JSON.stringify(expectedTicket.context_refs)) throw new Error(`Execution context_refs changed after planning: ${ticket.ticket_id}`);
     if (ticket.priority !== expectedTicket.priority) throw new Error(`Execution priority changed after planning: ${ticket.ticket_id}`);

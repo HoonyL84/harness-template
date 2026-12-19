@@ -265,7 +265,7 @@ function createAgentRunnerCommand({ root, parseArgs, invokeAgent, notify, review
 
       const project = registry.projects[claimedTicket.project_id];
       const profile = profiles[claimedTicket.project_id];
-      if ((options["fast-track"] || claimedTicket.fast_track) && (!profile.execution_policy?.fast_track_allowed || claimedTicket.risk !== "low")) {
+      if ((options["fast-track"] || claimedTicket.fast_track) && (!profile.execution_policy?.fast_track_allowed || claimedTicket.risk !== "low" || claimedTicket.risk_source !== "explicit")) {
         updateJsonLocked(filePath, null, (current) => {
           const ticket = current.tickets.find((item) => item.ticket_id === claimedTicket.ticket_id);
           ticket.status = "BLOCKED";

@@ -15,6 +15,9 @@ const { dashboardOverview, executionStatusLabel, formatExecutionBlock, formatPub
 const { inspectionAdvice, executionAdvice, adviceText } = require("./safe-next-action");
 const { recoveryAdvice } = require("./publication-recovery");
 const { assertArtifactEvidence, isArtifactTicket } = require("./ticket-artifacts");
+const { createConfigLoader } = require("./config");
+const { deliveryComplete } = require("./notification-utils");
+const { collectChangedPaths, evaluateFastTrackEligibility, evaluateOwnedPaths } = require("./release-guard");
 
 function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint, runGit, log, env = process.env, fetchImpl = globalThis.fetch, checkAtlassian }) {
   if (typeof reviewFingerprint !== "function") throw new Error("reviewFingerprint is required");
@@ -22,6 +25,12 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
   const local = path.join(root, ".harness", "local");
   const ledgerPath = path.join(local, "career", "ledger.json");
   const eventPath = path.join(local, "notifications", "sent.json");
+  const loadL5Policy = () => createConfigLoader({ root, env, fail: (message) => { throw new Error(message); } })().l5;
+  const resolveChangedPaths = (ticket) => (
+    Array.isArray(ticket.verification?.changed_paths)
+      ? ticket.verification.changed_paths
+      : collectChangedPaths(ticket.worktree, ticket.base_commit, runGit)
+  );
   const requireGitSuccess = (args, cwd) => {
     const result = runGit(args, cwd);
     if (result.error || result.status !== 0) throw new Error(String(result.stderr || result.error?.message || `git ${args.join(" ")} failed`).trim());
@@ -149,14 +158,14 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
           if (operation !== "commit") requireCommittedWorktree(ticket);
           const profile = readOnboardingProfile(path.join(local, "profiles", `${ticket.project_id}.json`));
           const latestReview = latestUserReview(root, requestId, ticket);
-          const fastTrackEligible = Boolean(
-            !latestReview
-            && profile?.status === "APPROVED"
-            && profile.content_fingerprint === ticket.profile_fingerprint
-            && profile.execution_policy?.fast_track_allowed === true
-            && ticket.risk === "low"
-            && (!Array.isArray(ticket.verification?.results) || ticket.verification.results.every((item) => item.status === 0))
-          );
+          const changedPaths = resolveChangedPaths(ticket);
+          const fastTrackEligible = evaluateFastTrackEligibility({
+            ticket,
+            profile,
+            latestReview,
+            changedPaths,
+            l5Policy: loadL5Policy()
+          }).eligible;
           try {
             const accepted = requireAcceptedReview(root, requestId, ticket,
               operation === "commit" ? [ticket.review_fingerprint]
@@ -183,10 +192,13 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
         return record;
       });
       for (const ticket of selectedTickets) {
-        const changedFiles = Array.isArray(ticket.verification?.changed_paths) ? ticket.verification.changed_paths.length : 0;
+        const changedPaths = resolveChangedPaths(ticket);
+        const changedFiles = Array.isArray(changedPaths) ? changedPaths.length : "UNKNOWN";
+        const ownedCheck = evaluateOwnedPaths(changedPaths, ticket.owned_paths);
+        const ownedLabel = ownedCheck.status === "FAIL" ? `FAIL(${ownedCheck.outOfScope.length})` : ownedCheck.status;
         const verifySummary = ticket.verification?.summary || "verified";
         const reviewMode = ticket.review_event_id === "FAST_TRACK_AUTO_PASS" ? "fast-track" : "human-reviewed";
-        log(`[RELEASE_SUMMARY] ${ticket.project_id}:${ticket.ticket_id} | changed_files=${changedFiles} | owned_paths=PASS | verify=${verifySummary} | mode=${reviewMode}`);
+        log(`[RELEASE_SUMMARY] ${ticket.project_id}:${ticket.ticket_id} | changed_files=${changedFiles} | owned_paths=${ownedLabel} | verify=${verifySummary} | mode=${reviewMode}`);
       }
       log(`[APPROVAL_REQUIRED] ${id} ${record.fingerprint}`);
       return record;
@@ -204,16 +216,20 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
         if (approved.review_event_id === "FAST_TRACK_AUTO_PASS") {
           const profile = readOnboardingProfile(path.join(local, "profiles", `${ticket.project_id}.json`));
           const latestReview = latestUserReview(root, record.request_id, ticket);
-          if (latestReview && (latestReview.status !== "accepted" || ![approved.review_fingerprint, ticket.verification?.reviewed_content_fingerprint].filter(Boolean).includes(latestReview.fingerprint))) {
+          const check = evaluateFastTrackEligibility({
+            ticket,
+            profile,
+            latestReview,
+            changedPaths: resolveChangedPaths(ticket),
+            l5Policy: loadL5Policy(),
+            allowAcceptedReview: true,
+            acceptedFingerprints: [approved.review_fingerprint, ticket.verification?.reviewed_content_fingerprint].filter(Boolean)
+          });
+          if (check.reasons.includes("review-rejected-or-stale")) {
             throw new Error(`Current accepted user review is required for ticket: ${approved.ticket_id}`);
           }
-          if (
-            profile?.status !== "APPROVED"
-            || profile.content_fingerprint !== ticket.profile_fingerprint
-            || profile.execution_policy?.fast_track_allowed !== true
-            || ticket.risk !== "low"
-          ) {
-            throw new Error(`Fast-track release requires an approved, fingerprint-bound fast_track_allowed profile and low-risk ticket: ${approved.ticket_id}`);
+          if (!check.eligible) {
+            throw new Error(`Fast-track release requires an approved, fingerprint-bound fast_track_allowed profile and low-risk ticket: ${approved.ticket_id} (${check.reasons.join(", ")})`);
           }
           continue;
         }
@@ -352,14 +368,27 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
     const summary = [...overviewLines(overview), ...lines].join("\n\n");
     const eventId = crypto.createHash("sha256").update(summary).digest("hex");
     const duplicate = options.notify && !overview.offline ? await withFileLockAsync(eventPath, async () => {
-      const sent = readJson(eventPath, []);
-      if (sent.includes(eventId)) return true;
+      const rawSent = readJson(eventPath, []);
+      const entries = Array.isArray(rawSent)
+        ? rawSent.map((item) => (typeof item === "string" ? { event_id: item, status: "SENT" } : item)).filter((item) => item?.event_id)
+        : [];
+      const existing = entries.find((item) => item.event_id === eventId);
+      if (existing?.status === "SENT") return true;
       const blocked = executions.some((state) => state.tickets.some((ticket) => ticket.status === "BLOCKED"));
       const projectIds = [...new Set([...overview.projects.map(project => project.project_id),
         ...bootstraps.map(bootstrap => bootstrap.project_id),
         ...[...requests, ...executions, ...releases].flatMap(record => (record.tickets || []).map(ticket => ticket.project_id))].filter(Boolean))];
-      const result = await notify(blocked ? "fail" : "success", summary, "multi-project-dashboard", projectIds);
-      if (result?.sent > 0) writeJsonAtomic(eventPath, [...sent, eventId].slice(-100));
+      const delivery = await notify(blocked ? "fail" : "success", summary, "multi-project-dashboard", projectIds, existing?.delivery);
+      const complete = deliveryComplete(delivery);
+      const hasChannelState = Boolean(delivery?.channels && Object.keys(delivery.channels).length > 0);
+      if (complete || hasChannelState) {
+        const nextEntry = {
+          event_id: eventId,
+          status: complete ? "SENT" : "PENDING",
+          ...(hasChannelState ? { delivery: { channels: { ...delivery.channels } } } : {})
+        };
+        writeJsonAtomic(eventPath, [...entries.filter((item) => item.event_id !== eventId), nextEntry].slice(-100));
+      }
       return false;
     }, { ttlMs: 120_000 }) : false;
     const result = { ...(projectFilter ? { project_filter: projectFilter } : {}), bootstraps, requests, executions, releases, overview, duplicate, recovery };
