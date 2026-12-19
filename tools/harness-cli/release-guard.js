@@ -3,7 +3,6 @@
 const path = require("node:path");
 const { matchesPattern } = require("./verify-utils");
 const { normalizePath } = require("./orchestration-utils");
-const { isArtifactTicket } = require("./ticket-artifacts");
 
 const FORBIDDEN_SEGMENTS = new Set([".git", ".harness", "node_modules"]);
 const COMMIT_SHA_PATTERN = /^[a-f0-9]{7,40}$/i;
@@ -118,65 +117,29 @@ function evaluateOwnedPaths(changedPaths, ownedPaths) {
   return { status: outOfScope.length === 0 ? "PASS" : "FAIL", outOfScope };
 }
 
-function hasRequiredVerification(ticket, profile) {
-  if (isArtifactTicket(ticket)) return false;
-  const results = ticket.verification?.results;
-  if (!Array.isArray(results) || results.length === 0) return false;
-  if (!results.every((item) => item && item.status === 0)) return false;
-  const requiredCommands = Array.isArray(profile?.verify_commands)
-    ? profile.verify_commands.map((cmd) => String(cmd).trim()).filter(Boolean)
-    : [];
-  const configuredCommands = new Set((ticket.verification_commands || []).map((cmd) => String(cmd).trim()).filter(Boolean));
-  const passedCommands = new Set(results.filter((item) => item.status === 0).map((item) => String(item.command || "").trim()).filter(Boolean));
-  return requiredCommands.every((cmd) => configuredCommands.has(cmd) && passedCommands.has(cmd));
+function validReviewFingerprints(ticket, extraFingerprints = []) {
+  return new Set([
+    ticket?.verification?.content_fingerprint,
+    ticket?.committed_sha ? ticket.verification?.reviewed_content_fingerprint : null,
+    ...extraFingerprints
+  ].filter(Boolean));
 }
 
-function evaluateFastTrackEligibility({
-  ticket,
-  profile,
-  latestReview,
-  changedPaths,
-  l5Policy,
-  allowAcceptedReview = false,
-  acceptedFingerprints = []
-}) {
-  const reasons = [];
-  if (allowAcceptedReview) {
-    if (latestReview && (latestReview.status !== "accepted" || !acceptedFingerprints.includes(latestReview.fingerprint))) {
-      reasons.push("review-rejected-or-stale");
-    }
-  } else if (latestReview) {
-    reasons.push("review-exists");
-  }
-  if (profile?.status !== "APPROVED" || profile.content_fingerprint !== ticket.profile_fingerprint || profile.execution_policy?.fast_track_allowed !== true) {
-    reasons.push("profile-not-eligible");
-  }
-  if (ticket.fast_track !== true) {
-    reasons.push("ticket-fast-track-not-enabled");
-  }
-  if (ticket.risk !== "low" || ticket.risk_source !== "explicit") {
-    reasons.push("risk-not-explicit-low");
-  }
-  if (!hasRequiredVerification(ticket, profile)) {
-    reasons.push("verification-incomplete");
-  }
-  if (!Array.isArray(changedPaths)) {
-    reasons.push("changed-paths-unknown");
-  } else {
-    if (findDisallowedPaths(changedPaths, l5Policy).length > 0) {
-      reasons.push("disallowed-paths");
-    }
-    if (evaluateOwnedPaths(changedPaths, ticket.owned_paths).status === "FAIL") {
-      reasons.push("owned-paths-violation");
-    }
-  }
-  return { eligible: reasons.length === 0, reasons };
+/** Single source of truth for evaluating human review acceptance state across execution, followup and release. */
+function assessTicketReview(ticket, latestReview, extraFingerprints = []) {
+  const validFingerprints = validReviewFingerprints(ticket, extraFingerprints);
+  const matchedReview = latestReview && validFingerprints.has(latestReview.fingerprint) ? latestReview : null;
+  const accepted = Boolean(matchedReview && matchedReview.status === "accepted");
+  const rejected = Boolean(matchedReview && matchedReview.status !== "accepted");
+  const unresolvedRejection = Boolean(latestReview && latestReview.status !== "accepted");
+  const staleReview = Boolean(latestReview && !matchedReview);
+  return { validFingerprints, latestReview: latestReview || null, matchedReview, accepted, rejected, unresolvedRejection, staleReview };
 }
 
 module.exports = {
+  assessTicketReview,
   collectChangedPaths,
-  evaluateFastTrackEligibility,
   evaluateOwnedPaths,
   findDisallowedPaths,
-  hasRequiredVerification
+  validReviewFingerprints
 };

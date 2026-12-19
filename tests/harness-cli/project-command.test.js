@@ -85,11 +85,11 @@ test("project command handles empty, JSON, unknown, and failed diagnostics paths
   assert.throws(() => command(["show", "missing"]), /Unknown project/);
   assert.throws(() => command(["check", "missing"]), /Unknown project/);
   assert.throws(() => command(["remove", "missing"]), /Unknown project/);
-  assert.throws(() => command(["invalid"]), /--allow-fast-track/);
+  assert.throws(() => command(["invalid"]), /Usage: project <add\|list\|show\|check\|context\|onboard\|profile\|remove>/);
 });
 
-test("project onboard supports --allow-fast-track discovery and approval", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-project-fast-track-"));
+test("project onboard rejects removed --allow-fast-track and creates standard profiles", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-project-no-fast-track-"));
   const projectPath = path.join(root, "demo-project");
   fs.mkdirSync(projectPath);
   const logs = [];
@@ -104,10 +104,12 @@ test("project onboard supports --allow-fast-track discovery and approval", () =>
   };
   const command = createProjectCommand({ root, parseArgs, runGit, log: (line) => logs.push(line) });
   command(["add", "demo", "--path", projectPath]);
+  assert.throws(() => command(["onboard", "demo", "--allow-fast-track"]), /--allow-fast-track has been removed/);
+  assert.throws(() => command(["onboard", "demo", "--approve", "--allow-fast-track"]), /--allow-fast-track has been removed/);
   const draft = command(["onboard", "demo"]);
   assert.equal(draft.execution_policy.fast_track_allowed, undefined);
-  const approved = command(["onboard", "demo", "--approve", "--allow-fast-track"]);
+  const approved = command(["onboard", "demo", "--approve"]);
   assert.equal(approved.status, "APPROVED");
-  assert.equal(approved.execution_policy.fast_track_allowed, true);
-  assert.ok(logs.some((line) => line.includes("fast_track_allowed=true")));
+  assert.equal(approved.execution_policy.fast_track_allowed, undefined);
+  assert.equal(logs.some((line) => line.includes("fast_track_allowed")), false);
 });

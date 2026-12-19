@@ -9,11 +9,41 @@ const { connectionIdentity } = require("./atlassian-mcp");
 const { assertArtifactEvidence, isArtifactTicket } = require("./ticket-artifacts");
 const { assertExecutionMatchesPlan } = require("./project-execution");
 const { validateRequestPlan } = require("./request-plan");
+const { assessTicketReview } = require("./release-guard");
 
 const hash = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const store = root => path.join(root, ".harness/local/followups.json");
 const empty = () => ({ entries: [] });
 const eligible = new Set(["RUNNING", "VERIFYING", "BLOCKED", "REVIEW_READY", "COMPLETED"]);
+
+function factForTicket(state, ticket, reviews) {
+  if (!state || !ticket || !eligible.has(ticket.status)) return null;
+  const latestReview = [...reviews].reverse().find(e => e.kind === "USER_REVIEW" && e.request_id === state.request_id
+    && e.ticket_id === ticket.ticket_id && e.project_id === ticket.project_id);
+  const reviewState = assessTicketReview(ticket, latestReview);
+  const review = reviewState.matchedReview;
+  const evidenceFingerprint = (ticket.committed_sha && ticket.verification?.reviewed_content_fingerprint)
+    ? ticket.verification.reviewed_content_fingerprint
+    : ticket.verification?.content_fingerprint;
+  const status = reviewState.rejected || (ticket.status === "COMPLETED" && reviewState.unresolvedRejection)
+    ? "CHANGES_REQUESTED"
+    : (ticket.status === "COMPLETED" && reviewState.staleReview
+      ? "REVIEW_READY"
+      : (ticket.status === "COMPLETED"
+        ? "COMPLETED"
+        : (ticket.status === "REVIEW_READY" && review
+          ? "COMPLETED"
+          : ticket.status)));
+  const effectiveReviewId = review?.event_id || (ticket.status === "COMPLETED" && reviewState.unresolvedRejection ? latestReview.event_id : null);
+  return {
+    request_id: state.request_id, ticket_id: ticket.ticket_id, project_id: ticket.project_id, goal: ticket.goal,
+    status, attempts: ticket.runner?.attempts || 0, source: ticket.source || null, worktree: ticket.worktree, ticket_kind: ticket.ticket_kind || "development",
+    verification: ticket.verification ? { fingerprint: evidenceFingerprint,
+      ...(ticket.verification.mode === "artifact" ? { mode: "artifact", artifacts: ticket.verification.artifacts, acceptance_checklist: ticket.verification.acceptance_checklist } : {}),
+      results: (ticket.verification.results || []).map(r => ({ command: r.command, status: r.status })) } : null,
+    review_id: effectiveReviewId
+  };
+}
 
 /** Derive publication facts from evidence, not from a claim in an AI response. */
 function currentFacts(root) {
@@ -21,38 +51,19 @@ function currentFacts(root) {
   const facts = [];
   for (const state of readJsonDirectory(path.join(root, ".harness/local/executions"))) {
     for (const ticket of state?.tickets || []) {
-      if (!eligible.has(ticket.status)) continue;
-      const validFingerprints = new Set([
-        ticket.verification?.content_fingerprint,
-        ticket.committed_sha ? ticket.verification?.reviewed_content_fingerprint : null
-      ].filter(Boolean));
-      const latestReview = [...reviews].reverse().find(e => e.kind === "USER_REVIEW" && e.request_id === state.request_id
-        && e.ticket_id === ticket.ticket_id && e.project_id === ticket.project_id);
-      const review = latestReview && validFingerprints.has(latestReview.fingerprint) ? latestReview : null;
-      const unresolvedRejection = Boolean(latestReview && latestReview.status !== "accepted");
-      const staleReviewOnCompleted = Boolean(ticket.status === "COMPLETED" && latestReview && !review);
-      const evidenceFingerprint = (ticket.committed_sha && ticket.verification?.reviewed_content_fingerprint)
-        ? ticket.verification.reviewed_content_fingerprint
-        : ticket.verification?.content_fingerprint;
-      const status = (review && review.status !== "accepted") || (ticket.status === "COMPLETED" && unresolvedRejection)
-        ? "CHANGES_REQUESTED"
-        : (staleReviewOnCompleted
-          ? "REVIEW_READY"
-          : (ticket.status === "COMPLETED"
-            ? "COMPLETED"
-            : (ticket.status === "REVIEW_READY" && review
-              ? "COMPLETED"
-              : ticket.status)));
-      const effectiveReviewId = review?.event_id || (ticket.status === "COMPLETED" && unresolvedRejection ? latestReview.event_id : null);
-      facts.push({ request_id: state.request_id, ticket_id: ticket.ticket_id, project_id: ticket.project_id, goal: ticket.goal,
-        status, attempts: ticket.runner?.attempts || 0, source: ticket.source || null, worktree: ticket.worktree, ticket_kind: ticket.ticket_kind || "development",
-        verification: ticket.verification ? { fingerprint: evidenceFingerprint,
-          ...(ticket.verification.mode === "artifact" ? { mode: "artifact", artifacts: ticket.verification.artifacts, acceptance_checklist: ticket.verification.acceptance_checklist } : {}),
-          results: (ticket.verification.results || []).map(r => ({ command: r.command, status: r.status })) } : null,
-        review_id: effectiveReviewId });
+      const fact = factForTicket(state, ticket, reviews);
+      if (fact) facts.push(fact);
     }
   }
   return facts;
+}
+
+function currentFactFor(root, requestId, projectId, ticketId) {
+  const state = readJson(path.join(root, ".harness/local/executions", `${requestId}.json`), null);
+  const ticket = state?.tickets?.find(item => item.ticket_id === ticketId && item.project_id === projectId);
+  if (!ticket) return null;
+  const reviews = readJson(path.join(root, ".harness/local/history/ledger.json"), { events: [] }).events;
+  return factForTicket(state, ticket, reviews);
 }
 
 /** Safe to repeat after a crash. No network or model calls; publication always needs approval. */
@@ -91,23 +102,27 @@ function readIntent(root, id) {
   if (!/^[a-f0-9]{64}$/.test(id || "")) throw new Error("Use a follow-up id from operations audit");
   const entry = readJson(store(root), empty()).entries.find(e => e.id === id);
   if (!entry || entry.status === "SUPERSEDED") throw new Error("Follow-up is missing or superseded; run operations repair");
-  const fact = currentFacts(root).find(f => f.request_id === entry.fact.request_id && f.ticket_id === entry.fact.ticket_id && f.project_id === entry.fact.project_id);
+  const fact = currentFactFor(root, entry.fact.request_id, entry.fact.project_id, entry.fact.ticket_id);
   if (!fact || hash(fact) !== entry.evidence_hash) throw new Error("Follow-up evidence changed; repair and review a new draft");
   return entry;
 }
 
-function bindFollowup(root, id, config) {
-  const entry = readIntent(root, id), project = entry.fact.project_id;
+function bindingForEntry(entry, config) {
+  const project = entry.fact.project_id;
   const destination = entry.kind === "jira-status"
     ? { ...connectionIdentity(config), project: config.jira_projects?.[project], workflow: config.workflow_statuses?.[project] }
     : { ...connectionIdentity(config), destination: config.confluence_projects?.[project] };
-  return { id, evidence_hash: entry.evidence_hash, annotation_hash: hash(entry.annotation || null), destination_hash: hash(destination) };
+  return { id: entry.id, evidence_hash: entry.evidence_hash, annotation_hash: hash(entry.annotation || null), destination_hash: hash(destination) };
+}
+
+function bindFollowup(root, id, config) {
+  return bindingForEntry(readIntent(root, id), config);
 }
 
 function assertFollowup(root, binding, config, reviewFingerprint) {
-  if (!binding) return;
+  if (!binding) return null;
   const entry = readIntent(root, binding.id);
-  if (hash(bindFollowup(root, binding.id, config)) !== hash(binding)) throw new Error("Follow-up destination or draft changed; prepare and approve again");
+  if (hash(bindingForEntry(entry, config)) !== hash(binding)) throw new Error("Follow-up destination or draft changed; prepare and approve again");
   const state = readJson(path.join(root, ".harness/local/executions", `${entry.fact.request_id}.json`), null);
   const plan = readJson(path.join(root, ".harness/local/requests", `${entry.fact.request_id}.json`), null);
   if (state && plan) assertExecutionMatchesPlan(state, validateRequestPlan(plan), root);
@@ -120,6 +135,7 @@ function assertFollowup(root, binding, config, reviewFingerprint) {
   if (entry.fact.verification && (!reviewFingerprint || !allowedFingerprints.has(reviewFingerprint(entry.fact.worktree)))) {
     throw new Error("Follow-up verified files changed; reverify before publication");
   }
+  return entry;
 }
 
 function summaryInput(entry) {
@@ -162,7 +178,7 @@ function createFollowupCommand({ root, parseArgs, log, atlassian, reviewFingerpr
     }
     if (action !== "prepare") throw new Error("Usage: operations <audit|repair|prepare id|annotate id --file JSON> [--project id]");
     const config = require("./jira-input").readConnection(root);
-    assertFollowup(root, bindFollowup(root, id, config), config, reviewFingerprint);
+    assertFollowup(root, bindingForEntry(entry, config), config, reviewFingerprint);
     const existing = readJson(path.join(root, ".harness/local/atlassian/outbox.json"), { entries: [] }).entries.find(e => e.followup?.id === id && e.status !== "SUPERSEDED");
     if (existing) return print(existing);
     if (entry.kind === "jira-status") {

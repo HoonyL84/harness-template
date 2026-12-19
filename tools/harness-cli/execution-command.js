@@ -13,7 +13,7 @@ const { createVerificationOwner } = require("./verification-lease");
 const { requireJiraFresh } = require("./jira-input");
 const { buildProjectContextBundle } = require("./project-context");
 const { isArtifactTicket, verifyArtifactTicket } = require("./ticket-artifacts");
-const { collectChangedPaths } = require("./release-guard");
+const { assessTicketReview, collectChangedPaths } = require("./release-guard");
 const { latestUserReview } = require("./work-history");
 
 function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand, runGit, tokenizeCommand, log, env = process.env, fetchImpl = globalThis.fetch }) {
@@ -165,13 +165,9 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
                 `run execution review-ready ${id} --ticket ${ticket.ticket_id} --reset-review`;
               throw new Error(`Worktree changed after verification: ${ticket.ticket_id}; ${next}`);
             }
-            const latestReview = latestUserReview(root, id, ticket);
-            const validFingerprints = new Set([
-              ticket.verification.content_fingerprint,
-              ticket.committed_sha ? ticket.verification.reviewed_content_fingerprint : null
-            ].filter(Boolean));
-            if (latestReview && (latestReview.status !== "accepted" || !validFingerprints.has(latestReview.fingerprint))) {
-              throw new Error(`Ticket requires explicit accepted user review on the current verified snapshot before completion (latest=${latestReview.status}): ${ticket.ticket_id}`);
+            const reviewState = assessTicketReview(ticket, latestUserReview(root, id, ticket));
+            if (reviewState.latestReview && !reviewState.accepted) {
+              throw new Error(`Ticket requires explicit accepted user review on the current verified snapshot before completion (latest=${reviewState.latestReview.status}): ${ticket.ticket_id}`);
             }
             const dependent = state.tickets.find(t => t.status !== "COMPLETED" && !targets.includes(t)
               && t.depends_on.includes(ticket.ticket_id));

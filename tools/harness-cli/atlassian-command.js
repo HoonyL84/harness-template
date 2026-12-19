@@ -8,7 +8,7 @@ const { readJson, updateJsonLocked, withFileLock } = require("./control-plane-st
 const { readConnection, readBoundedJson, snapshot, requireJiraFresh } = require("./jira-input");
 const { planFingerprint, validateRequestPlan } = require("./request-plan");
 const { assertPlanningEvidence, bindLinkedPlanningEvidence } = require("./planning-command");
-const { readIntent, bindFollowup, assertFollowup, summaryInput } = require("./operations-followup");
+const { bindFollowup, assertFollowup, summaryInput } = require("./operations-followup");
 const { validateProjectId } = require("./project-registry");
 const { searchRemote, fetchProjectPages } = require("./atlassian-read");
 const { createConnectionCommand } = require("./atlassian-connection");
@@ -174,10 +174,9 @@ function createAtlassianCommand({ root, parseArgs, log, env = process.env, fetch
           || typeof issue.fields?.updated !== "string") throw new Error("Jira status snapshot mismatch");
       const followup = options.followup ? bindFollowup(root, options.followup, config) : null;
       if (followup) {
-        const intent = readIntent(root, followup.id);
+        const intent = assertFollowup(root, followup, config, reviewFingerprint);
         if (intent.kind !== "jira-status" || intent.fact.project_id !== projectId || intent.fact.source?.issue_key !== options.issue
             || config.workflow_statuses?.[projectId]?.[intent.fact.status] !== options["status-id"]) throw new Error("Follow-up status mismatch");
-        assertFollowup(root, followup, config, reviewFingerprint);
         const destinationStatus = await send(config, "jira", `/rest/api/3/status/${options["status-id"]}`);
         if (destinationStatus.id !== options["status-id"] || !destinationStatus.statusCategory?.key || (intent.fact.status === "COMPLETED") !== ["done", "completed"].includes(destinationStatus.statusCategory.key)) throw new Error("Only human-accepted completion may transition to Done");
         await requireJiraFresh(root, { request_id: intent.fact.request_id, tickets: [intent.fact] }, { env, fetchImpl });
@@ -218,9 +217,8 @@ function createAtlassianCommand({ root, parseArgs, log, env = process.env, fetch
       if (!/^[0-9]+$/.test(destination?.space_id || "") || !/^[0-9]+$/.test(destination?.parent_id || "")) throw new Error("Configure Confluence space_id and parent_id");
       const followup = options.followup ? bindFollowup(root, options.followup, config) : null;
       if (followup) {
-        const intent = readIntent(root, followup.id);
+        const intent = assertFollowup(root, followup, config, reviewFingerprint);
         if (intent.kind !== "confluence-result" || intent.fact.project_id !== projectId || hash(summaryInput(intent)) !== hash(input)) throw new Error("Follow-up result mismatch");
-        assertFollowup(root, followup, config, reviewFingerprint);
       }
       return enqueue(config, projectId, "confluence", { ...input, destination, ...(followup ? { followup } : {}) }, marker => resultPayload(destination, input, marker));
     }
@@ -249,11 +247,11 @@ function createAtlassianCommand({ root, parseArgs, log, env = process.env, fetch
       });
       for (const item of items) {
         try {
-          try { assertFollowup(root, item.followup, readConnection(root), reviewFingerprint); }
+          let checkedIntent = null;
+          try { checkedIntent = assertFollowup(root, item.followup, readConnection(root), reviewFingerprint); }
           catch { throw Object.assign(new Error("Follow-up changed before submission"), { status: 409 }); }
           if (item.followup) {
-            const intent = readIntent(root, item.followup.id);
-            try { await requireJiraFresh(root, { request_id: intent.fact.request_id, tickets: [intent.fact] }, { env, fetchImpl }); }
+            try { await requireJiraFresh(root, { request_id: checkedIntent.fact.request_id, tickets: [checkedIntent.fact] }, { env, fetchImpl }); }
             catch { throw Object.assign(new Error("Jira input changed before follow-up submission"), { status: 409 }); }
           }
           if (item.operation === "observed") {
@@ -268,8 +266,7 @@ function createAtlassianCommand({ root, parseArgs, log, env = process.env, fetch
               if (!available.transitions?.some(t => t.id === item.payload.transition.id && t.to?.id === item.transition.to_status)) throw Object.assign(new Error("Transition destination changed"), { status: 409 });
               if (scoped) {
                 const destination = await send(config, "jira", `/rest/api/3/status/${item.transition.to_status}`);
-                const intent = readIntent(root, item.followup.id);
-                if (destination.id !== item.transition.to_status || !destination.statusCategory?.key || (intent.fact.status === "COMPLETED") !== ["done", "completed"].includes(destination.statusCategory.key)) throw Object.assign(new Error("Workflow category changed"), { status: 409 });
+                if (destination.id !== item.transition.to_status || !destination.statusCategory?.key || (checkedIntent.fact.status === "COMPLETED") !== ["done", "completed"].includes(destination.statusCategory.key)) throw Object.assign(new Error("Workflow category changed"), { status: 409 });
               }
             }
           }

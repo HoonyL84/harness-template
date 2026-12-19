@@ -342,7 +342,7 @@ test("runner enforces ticket retry policy, CLI caps, and repeated-error early st
   await resumedRunner(["run", "work", "--max-attempts", "5"]);
   assert.equal(postRecoveryCalls, 2);
 
-  // Fast-track execution gate before model invocation
+  // Removed --fast-track flag is rejected before model invocation
   const disallowedFt = fixture({ ticketMetadata: { risk: "low" } });
   let ftModelCalls = 0;
   const ftRunner = createAgentRunnerCommand({
@@ -359,7 +359,7 @@ test("runner enforces ticket retry policy, CLI caps, and repeated-error early st
   const ftBlocked = await ftRunner(["run", "work", "--fast-track"]);
   assert.equal(ftModelCalls, 0);
   assert.equal(ftBlocked.tickets[0].status, "BLOCKED");
-  assert.match(ftBlocked.tickets[0].error, /fast_track_allowed/);
+  assert.match(ftBlocked.tickets[0].error, /--fast-track has been removed/);
 
   const second = fixture({ retryPolicy: { max_attempts: 5, stop_on_same_error: false } });
   let cappedAttempts = 0;
