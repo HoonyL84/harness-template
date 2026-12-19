@@ -503,3 +503,47 @@ test("execution complete rejects unresolved changes-requested user review", () =
   });
   assert.throws(() => command(["complete", "demo", "--ticket", "first", "--summary", "Merged PR #9", "--pr", "#9"]), /changes-requested/);
 });
+
+test("execution complete requires explicit reacceptance after reverification changes fingerprint", () => {
+  const { appendHistory } = require("../../tools/harness-cli/work-history");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-complete-reaccept-"));
+  const { projectPath } = setupMultiProjectFixture(root);
+  const current = JSON.parse(fs.readFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), "utf8"));
+  current.tickets[0].status = "REVIEW_READY";
+  current.tickets[1].status = "COMPLETED";
+  current.tickets[0].verification = { mode: "commands", summary: "ok", content_fingerprint: "fp-1", results: [{ command: "npm test", status: 0 }] };
+  fs.mkdirSync(current.tickets[0].worktree, { recursive: true });
+  fs.writeFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), JSON.stringify(current));
+  let live = "fp-1";
+  const command = createExecutionCommand({
+    root,
+    parseArgs: parseExecutionTestArgs,
+    reviewFingerprint: () => live,
+    runCommand: () => ({ status: 0 }),
+    runGit: (args, cwd) => (cwd === projectPath && args[0] === "cat-file" ? { status: 0 } : { status: 0, stdout: "" }),
+    tokenizeCommand: (v) => v.split(" "),
+    log: () => {}
+  });
+  const recordReview = (status, fingerprint, reason) => appendHistory(root, {
+    kind: "USER_REVIEW", status, request_id: "demo",
+    project_id: current.tickets[0].project_id, ticket_id: current.tickets[0].ticket_id,
+    fingerprint, reason, timestamp: new Date().toISOString()
+  });
+
+  // 1. changes-requested on fp-1 -> reverify on fp-2 -> still blocked without reacceptance
+  recordReview("changes-requested", "fp-1", "Needs fix");
+  live = "fp-2";
+  command(["review-ready", "demo", "--ticket", "first", "--reset-review"]);
+  assert.throws(() => command(["complete", "demo", "--ticket", "first", "--summary", "Merged PR #11", "--pr", "#11"]), /explicit accepted user review/);
+
+  // 2. accepted on fp-2 -> modified & reverified on fp-3 -> still blocked without reacceptance on fp-3
+  recordReview("accepted", "fp-2", "Looks good");
+  live = "fp-3";
+  command(["review-ready", "demo", "--ticket", "first", "--reset-review"]);
+  assert.throws(() => command(["complete", "demo", "--ticket", "first", "--summary", "Merged PR #12", "--pr", "#12"]), /explicit accepted user review/);
+
+  // 3. explicit accepted on fp-3 -> completes normally
+  recordReview("accepted", "fp-3", "Final sign-off");
+  const finished = command(["complete", "demo", "--ticket", "first", "--summary", "Merged PR #13", "--pr", "#13"]);
+  assert.equal(finished.tickets[0].status, "COMPLETED");
+});

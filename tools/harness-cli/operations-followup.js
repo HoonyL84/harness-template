@@ -26,24 +26,30 @@ function currentFacts(root) {
         ticket.verification?.content_fingerprint,
         ticket.committed_sha ? ticket.verification?.reviewed_content_fingerprint : null
       ].filter(Boolean));
-      const review = [...reviews].reverse().find(e => e.kind === "USER_REVIEW" && e.request_id === state.request_id
-        && e.ticket_id === ticket.ticket_id && e.project_id === ticket.project_id && validFingerprints.has(e.fingerprint));
+      const latestReview = [...reviews].reverse().find(e => e.kind === "USER_REVIEW" && e.request_id === state.request_id
+        && e.ticket_id === ticket.ticket_id && e.project_id === ticket.project_id);
+      const review = latestReview && validFingerprints.has(latestReview.fingerprint) ? latestReview : null;
+      const unresolvedRejection = Boolean(latestReview && latestReview.status !== "accepted");
+      const staleReviewOnCompleted = Boolean(ticket.status === "COMPLETED" && latestReview && !review);
       const evidenceFingerprint = (ticket.committed_sha && ticket.verification?.reviewed_content_fingerprint)
         ? ticket.verification.reviewed_content_fingerprint
         : ticket.verification?.content_fingerprint;
-      const status = review && review.status !== "accepted"
+      const status = (review && review.status !== "accepted") || (ticket.status === "COMPLETED" && unresolvedRejection)
         ? "CHANGES_REQUESTED"
-        : (ticket.status === "COMPLETED"
-          ? "COMPLETED"
-          : (ticket.status === "REVIEW_READY" && review
+        : (staleReviewOnCompleted
+          ? "REVIEW_READY"
+          : (ticket.status === "COMPLETED"
             ? "COMPLETED"
-            : ticket.status));
+            : (ticket.status === "REVIEW_READY" && review
+              ? "COMPLETED"
+              : ticket.status)));
+      const effectiveReviewId = review?.event_id || (ticket.status === "COMPLETED" && unresolvedRejection ? latestReview.event_id : null);
       facts.push({ request_id: state.request_id, ticket_id: ticket.ticket_id, project_id: ticket.project_id, goal: ticket.goal,
         status, attempts: ticket.runner?.attempts || 0, source: ticket.source || null, worktree: ticket.worktree, ticket_kind: ticket.ticket_kind || "development",
         verification: ticket.verification ? { fingerprint: evidenceFingerprint,
           ...(ticket.verification.mode === "artifact" ? { mode: "artifact", artifacts: ticket.verification.artifacts, acceptance_checklist: ticket.verification.acceptance_checklist } : {}),
           results: (ticket.verification.results || []).map(r => ({ command: r.command, status: r.status })) } : null,
-        review_id: review?.event_id || null });
+        review_id: effectiveReviewId });
     }
   }
   return facts;
