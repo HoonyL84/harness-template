@@ -7,7 +7,7 @@ const { readJson, readJsonDirectory, updateJsonLocked, withFileLockAsync, writeJ
 const { addEvidence, approveRelease, beginReleaseApply, consumeReleaseApproval, createReleaseApproval, exportEvidenceMarkdown, failReleaseApply, finishReleaseApply, normalizeReleaseSpec, publicVerifiedEvidence, requireReleaseApproved, searchEvidence, upsertManagedCommitDraft, validateEvidenceReference } = require("./governance-ledger");
 const { readRegistry, validateProjectId } = require("./project-registry");
 const { readOnboardingProfile } = require("./project-onboarding");
-const { assertExecutionMatchesPlan } = require("./project-execution");
+const { assertExecutionMatchesPlan, finalizeExecutionState } = require("./project-execution");
 const { readPlan } = require("./request-command");
 const { requireJiraFresh } = require("./jira-input");
 const { latestUserReview, requireAcceptedReview } = require("./work-history");
@@ -307,11 +307,19 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
     }
     const overviewOptions = { ...options, ...(projectFilter ? { project: projectFilter } : {}) };
     const overview = await dashboardOverview({ root, runGit, env, fetchImpl, options: overviewOptions, checkAtlassian });
-    const matchesProject = record => !projectFilter || (record.tickets || []).some(ticket => ticket.project_id === projectFilter);
+    const scopeRecord = (record, { recomputeExecution = false } = {}) => {
+      if (!projectFilter) return record;
+      const tickets = (record.tickets || []).filter(ticket => ticket.project_id === projectFilter);
+      if (tickets.length === 0) return null;
+      const scoped = { ...record, tickets };
+      if (!recomputeExecution) return scoped;
+      const fallbackStatus = record.status === "PREPARING" ? "PREPARING" : "PENDING";
+      return finalizeExecutionState({ ...scoped, status: fallbackStatus }, record.updated_at);
+    };
     const bootstraps = readJsonDirectory(path.join(local, "bootstraps")).filter(bootstrap => !projectFilter || bootstrap.project_id === projectFilter);
-    const requests = readJsonDirectory(path.join(local, "requests")).filter(matchesProject);
-    const executions = readJsonDirectory(path.join(local, "executions")).filter(matchesProject);
-    const releases = readJsonDirectory(path.join(local, "releases")).filter(matchesProject);
+    const requests = readJsonDirectory(path.join(local, "requests")).map(record => scopeRecord(record)).filter(Boolean);
+    const executions = readJsonDirectory(path.join(local, "executions")).map(record => scopeRecord(record, { recomputeExecution: true })).filter(Boolean);
+    const releases = readJsonDirectory(path.join(local, "releases")).map(record => scopeRecord(record)).filter(Boolean);
     const lines = bootstraps.filter((bootstrap) => !["APPLIED", "SKIPPED"].includes(bootstrap.status)).map((bootstrap) => {
       const next = adviceText(inspectionAdvice("bootstrap", bootstrap.bootstrap_id));
       if (bootstrap.status === "PENDING") return `${bootstrap.bootstrap_id}: PLAN_COMMIT_APPROVAL_REQUIRED\nFingerprint: ${bootstrap.fingerprint}\n${next}`;
