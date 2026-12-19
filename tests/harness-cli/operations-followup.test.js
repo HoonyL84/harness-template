@@ -524,3 +524,23 @@ test("compositional: accepted review stays COMPLETED across managed commit and e
   const published = await f.operations(["audit"]);
   assert.ok(published.every(e => e.publication_status === "SYNCED"));
 });
+
+test("changes-requested review overrides forced COMPLETED ticket status in followup facts and summaries", async t => {
+  const { summaryInput } = require("../../tools/harness-cli/operations-followup");
+  const f = fixture(t);
+  await f.link();
+  await f.prepareState("REVIEW_READY");
+  f.history(["review", "--project", "demo", "--request", "work", "--ticket", "feature", "--fingerprint", "verified", "--result", "changes-requested", "--reason", "Do not mark done"]);
+
+  const state = readJson(f.stateFile);
+  state.status = "COMPLETED";
+  state.tickets[0].status = "COMPLETED";
+  writeJsonAtomic(f.stateFile, state);
+
+  const intents = await f.operations(["audit"]);
+  assert.equal(intents.length, 2);
+  assert.ok(intents.every(entry => entry.fact.status === "CHANGES_REQUESTED"));
+  const confluence = intents.find(entry => entry.kind === "confluence-result");
+  assert.match(summaryInput(confluence).summary, /Human review: CHANGES_REQUESTED/);
+  assert.equal(summaryInput(confluence).summary.includes("Human review: COMPLETED"), false);
+});

@@ -130,7 +130,7 @@ test("managed release allows fast-track commit only when profile has fast_track_
     root,
     parseArgs,
     reviewFingerprint: fingerprint,
-    runGit: (args) => ({ status: 0, stdout: args[0] === "branch" ? "codex/ft-work/low-ticket\n" : args[0] === "status" ? " M source.txt\n" : "sha123\n", stderr: "" }),
+    runGit: (args) => ({ status: 0, stdout: args[0] === "branch" ? "codex/ft-work/low-ticket\n" : args[0] === "status" ? " M src/test.js\n" : "sha123\n", stderr: "" }),
     notify: async () => ({ sent: 0 }),
     log: (line) => logs.push(line)
   });
@@ -290,4 +290,80 @@ test("fast-track blocks implicit risk, missing opt-in, reduced verification, hig
   });
   unconfigured.commands.release(["request", "ft-unconfig", "--approval", "ac1", "--summary", "s", "--operation", "commit", "--message", "fix: a"]);
   assert.ok(unconfigured.logs.some((line) => line.includes("changed_files=1 | owned_paths=UNCONFIGURED") && line.includes("mode=fast-track")));
+});
+
+test("buildExecutionState propagates profile_fingerprint and release unions live git changes while failing closed on diff error", () => {
+  const { approveOnboardingProfile, createOnboardingProfile, writeOnboardingProfile } = require("../../tools/harness-cli/project-onboarding");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-ft-live-diff-"));
+  const local = path.join(root, ".harness", "local");
+  const fingerprint = () => "fp-live-diff";
+  fs.mkdirSync(path.join(root, "demo"), { recursive: true });
+  fs.mkdirSync(path.join(local, "profiles"), { recursive: true });
+  fs.mkdirSync(path.join(local, "requests"), { recursive: true });
+  fs.mkdirSync(path.join(local, "executions"), { recursive: true });
+  fs.writeFileSync(path.join(local, "projects.json"), JSON.stringify({ schema_version: "1.0", projects: { demo: { id: "demo", path: path.join(root, "demo"), stacks: ["node"] } } }));
+  const diagnosis = { path: path.join(root, "demo"), head: "abc", branch: "main", dirty: false, changed_paths: 0, worktree_fingerprint: "clean", remotes: {}, stacks: ["node"], verify_commands: ["npm test"] };
+  const draft = createOnboardingProfile({ id: "demo" }, diagnosis, [], [], "2026-01-01T00:00:00Z", { fastTrackAllowed: true });
+  const profile = approveOnboardingProfile(draft, draft, "2026-01-01T00:01:00Z", { fastTrackAllowed: true });
+  writeOnboardingProfile(path.join(local, "profiles", "demo.json"), profile);
+
+  const createRealState = (requestId, baseCommit = null) => {
+    const plan = approveRequestPlan(createRequestPlan({
+      requestId, goal: "Live diff test",
+      tickets: [{ ticket_id: "t1", project_id: "demo", goal: "Edit src", risk: "low", fast_track: true, owned_paths: ["src/**"], verification: ["npm test"] }],
+      profiles: { demo: profile }
+    }));
+    const state = buildExecutionState(plan, root);
+    assert.equal(state.tickets[0].profile_fingerprint, profile.content_fingerprint);
+    fs.mkdirSync(state.tickets[0].worktree, { recursive: true });
+    state.status = "REVIEW_READY";
+    state.tickets[0].status = "REVIEW_READY";
+    state.tickets[0].base_commit = baseCommit;
+    state.tickets[0].verification = {
+      mode: "commands", summary: "ok", content_fingerprint: "fp-live-diff",
+      changed_paths: ["src/a.js"], results: [{ command: "npm test", status: 0 }]
+    };
+    fs.writeFileSync(path.join(local, "requests", `${requestId}.json`), JSON.stringify(plan));
+    fs.writeFileSync(path.join(local, "executions", `${requestId}.json`), JSON.stringify(state));
+  };
+
+  // 1. Real buildExecutionState passes fast-track without manually patching profile_fingerprint
+  createRealState("ft-real-fp");
+  const okLogs = [];
+  const okControl = createControlPlaneCommands({
+    root, parseArgs, reviewFingerprint: fingerprint, notify: async () => ({ sent: 0 }), log: (line) => okLogs.push(line),
+    runGit: (args) => (args[0] === "status" ? { status: 0, stdout: " M src/a.js\0" } : { status: 0, stdout: "sha123\n" })
+  });
+  const okPending = okControl.release(["request", "ft-real-fp", "--approval", "ap-ok", "--summary", "ok", "--operation", "commit", "--message", "fix: ok"]);
+  assert.equal(okPending.tickets[0].review_event_id, "FAST_TRACK_AUTO_PASS");
+  assert.ok(okLogs.some((line) => line.includes("changed_files=1 | owned_paths=PASS") && line.includes("mode=fast-track")));
+
+  // 2. Existing dirty file outside owned_paths + agent patch = 2 changed files, FAIL(1), fast-track blocked
+  createRealState("ft-dirty-union");
+  const unionLogs = [];
+  const unionControl = createControlPlaneCommands({
+    root, parseArgs, reviewFingerprint: fingerprint, notify: async () => ({ sent: 0 }), log: (line) => unionLogs.push(line),
+    runGit: (args) => (args[0] === "status" ? { status: 0, stdout: " M src/a.js\0?? outside/extra.txt\0" } : { status: 0, stdout: "sha123\n" })
+  });
+  assert.throws(() => unionControl.release(["request", "ft-dirty-union", "--approval", "ap-dirty-1", "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+  const history = createHistoryCommand({ root, parseArgs, reviewFingerprint: fingerprint, log: () => {} });
+  history(["review", "--project", "demo", "--request", "ft-dirty-union", "--ticket", "t1", "--fingerprint", "fp-live-diff", "--result", "accepted", "--reason", "checked"]);
+  unionControl.release(["request", "ft-dirty-union", "--approval", "ap-dirty-2", "--summary", "s", "--operation", "commit", "--message", "fix: a"]);
+  assert.ok(unionLogs.some((line) => line.includes("changed_files=2 | owned_paths=FAIL(1)") && line.includes("mode=human-reviewed")));
+
+  // 3. git diff failure fails closed (null -> UNKNOWN, blocks fast-track)
+  createRealState("ft-diff-fail", "abcdef1234567");
+  const diffFailLogs = [];
+  const diffFailControl = createControlPlaneCommands({
+    root, parseArgs, reviewFingerprint: fingerprint, notify: async () => ({ sent: 0 }), log: (line) => diffFailLogs.push(line),
+    runGit: (args) => {
+      if (args[0] === "status") return { status: 0, stdout: "" };
+      if (args[0] === "diff") return { status: 1, stdout: "", stderr: "diff failed" };
+      return { status: 0, stdout: "sha123\n" };
+    }
+  });
+  assert.throws(() => diffFailControl.release(["request", "ft-diff-fail", "--approval", "ap-df-1", "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+  history(["review", "--project", "demo", "--request", "ft-diff-fail", "--ticket", "t1", "--fingerprint", "fp-live-diff", "--result", "accepted", "--reason", "checked"]);
+  diffFailControl.release(["request", "ft-diff-fail", "--approval", "ap-df-2", "--summary", "s", "--operation", "commit", "--message", "fix: a"]);
+  assert.ok(diffFailLogs.some((line) => line.includes("changed_files=UNKNOWN | owned_paths=UNKNOWN")));
 });

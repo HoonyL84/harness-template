@@ -29,6 +29,7 @@ function buildExecutionState(plan, root, now = new Date().toISOString()) {
     retry_policy: { ...ticket.retry_policy },
     depends_on: [...(ticket.depends_on || [])],
     verification_commands: [...(ticket.verification || [])],
+    ...(ticket.profile_fingerprint ? { profile_fingerprint: ticket.profile_fingerprint } : {}),
     branch: `codex/${plan.request_id}/${ticket.ticket_id}`,
     worktree: path.join(root, ".worktrees", "projects", ticket.project_id, plan.request_id, ticket.ticket_id),
     base_commit: null,
@@ -106,6 +107,9 @@ function assertExecutionMatchesPlan(state, plan, root) {
     if (JSON.stringify(ticketRiskMetadata(ticket)) !== JSON.stringify(ticketRiskMetadata(expectedTicket))) throw new Error(`Execution risk changed after planning: ${ticket.ticket_id}`);
     if (Boolean(ticket.fast_track) !== Boolean(expectedTicket.fast_track)) throw new Error(`Execution fast_track changed after planning: ${ticket.ticket_id}`);
     if (JSON.stringify(ticket.owned_paths || []) !== JSON.stringify(expectedTicket.owned_paths || [])) throw new Error(`Execution owned_paths changed after planning: ${ticket.ticket_id}`);
+    if (ticket.profile_fingerprint !== undefined && ticket.profile_fingerprint !== expectedTicket.profile_fingerprint) {
+      throw new Error(`Execution profile_fingerprint changed after planning: ${ticket.ticket_id}`);
+    }
     if (normalizeTicketKind(ticket.ticket_kind) !== expectedTicket.ticket_kind || JSON.stringify(ticket.deliverables || []) !== JSON.stringify(expectedTicket.deliverables)) throw new Error(`Execution ticket kind/deliverables changed after planning: ${ticket.ticket_id}`);
     if (JSON.stringify(normalizeContextRefs(ticket.context_refs)) !== JSON.stringify(expectedTicket.context_refs)) throw new Error(`Execution context_refs changed after planning: ${ticket.ticket_id}`);
     if (ticket.priority !== expectedTicket.priority) throw new Error(`Execution priority changed after planning: ${ticket.ticket_id}`);
