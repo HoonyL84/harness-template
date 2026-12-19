@@ -151,14 +151,18 @@ test("managed release allows fast-track commit only when profile has fast_track_
   const plan = approveRequestPlan(createRequestPlan({
     requestId: "ft-work",
     goal: "Approved work",
-    tickets: [{ ticket_id: "low-ticket", project_id: "demo", goal: "Low risk unit test", risk: "low", verification: ["npm test"] }],
+    tickets: [{ ticket_id: "low-ticket", project_id: "demo", goal: "Low risk unit test", risk: "low", fast_track: true, owned_paths: ["src/**"], verification: ["npm test"] }],
     profiles: { demo: approvedAllowed }
   }));
   const state = JSON.parse(fs.readFileSync(path.join(local, "executions", "ft-work.json"), "utf8"));
   state.request_fingerprint = plan.content_fingerprint;
   state.tickets[0].profile_fingerprint = approvedAllowed.content_fingerprint;
   state.tickets[0].risk = "low";
+  state.tickets[0].risk_source = "explicit";
+  state.tickets[0].fast_track = true;
+  state.tickets[0].owned_paths = ["src/**"];
   state.tickets[0].verification.changed_paths = ["src/test.js"];
+  state.tickets[0].verification.results = [{ command: "npm test", status: 0 }];
   fs.writeFileSync(path.join(local, "requests", "ft-work.json"), JSON.stringify(plan));
   fs.writeFileSync(path.join(local, "executions", "ft-work.json"), JSON.stringify(state));
 
@@ -186,4 +190,104 @@ test("managed release allows fast-track commit only when profile has fast_track_
   commands.release(["approve", "ft-commit", "--fingerprint", pending.fingerprint]);
   const applied = commands.release(["apply", "ft-commit", "--fingerprint", pending.fingerprint]);
   assert.equal(applied.status, "APPLIED");
+});
+
+test("fast-track blocks implicit risk, missing opt-in, reduced verification, high-risk/out-of-scope paths and unknown diffs", () => {
+  const { approveOnboardingProfile, createOnboardingProfile, writeOnboardingProfile } = require("../../tools/harness-cli/project-onboarding");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-fast-track-guards-"));
+  const local = path.join(root, ".harness", "local");
+  const fingerprint = () => "verified-guards";
+  fs.mkdirSync(path.join(root, "demo"), { recursive: true });
+  fs.mkdirSync(path.join(local, "profiles"), { recursive: true });
+  fs.mkdirSync(path.join(local, "requests"), { recursive: true });
+  fs.mkdirSync(path.join(local, "executions"), { recursive: true });
+  fs.writeFileSync(path.join(local, "projects.json"), JSON.stringify({ schema_version: "1.0", projects: { demo: { id: "demo", path: path.join(root, "demo"), stacks: ["node"] } } }));
+  const diagnosis = { path: path.join(root, "demo"), head: "abc", branch: "main", dirty: false, changed_paths: 0, worktree_fingerprint: "clean", remotes: {}, stacks: ["node"], verify_commands: ["npm test", "npm run lint"] };
+  const draft = createOnboardingProfile({ id: "demo" }, diagnosis, [], [], "2026-01-01T00:00:00Z", { fastTrackAllowed: true });
+  const profile = approveOnboardingProfile(draft, draft, "2026-01-01T00:01:00Z", { fastTrackAllowed: true });
+  writeOnboardingProfile(path.join(local, "profiles", "demo.json"), profile);
+
+  const setup = (requestId, ticketInput, verificationOverride, gitStatusResult = { status: 0, stdout: "" }) => {
+    const plan = approveRequestPlan(createRequestPlan({ requestId, goal: "Guard test", tickets: [{ ticket_id: "t1", project_id: "demo", goal: "Change file", ...ticketInput }], profiles: { demo: profile } }));
+    const worktree = path.join(root, ".worktrees", "projects", "demo", requestId, "t1");
+    fs.mkdirSync(worktree, { recursive: true });
+    const t = plan.tickets[0];
+    const state = {
+      schema_version: "1.0",
+      execution_id: `exec-${requestId}`,
+      request_id: requestId,
+      request_fingerprint: plan.content_fingerprint,
+      status: "REVIEW_READY",
+      tickets: [{
+        ...t,
+        verification_commands: [...t.verification],
+        branch: `codex/${requestId}/t1`,
+        worktree,
+        base_commit: null,
+        status: "REVIEW_READY",
+        error: null,
+        verification: { mode: "commands", summary: "ok", content_fingerprint: "verified-guards", ...verificationOverride }
+      }]
+    };
+    fs.writeFileSync(path.join(local, "requests", `${requestId}.json`), JSON.stringify(plan));
+    fs.writeFileSync(path.join(local, "executions", `${requestId}.json`), JSON.stringify(state));
+    const logs = [];
+    const commands = createControlPlaneCommands({
+      root, parseArgs, reviewFingerprint: fingerprint, notify: async () => ({ sent: 0 }), log: (line) => logs.push(line),
+      runGit: (args) => (args[0] === "status" ? gitStatusResult : { status: 0, stdout: "sha123\n" })
+    });
+    return { commands, logs };
+  };
+
+  // 1. Implicit risk (legacy-default)
+  const implicit = setup("ft-implicit", { fast_track: true, verification: ["npm test", "npm run lint"] }, {
+    changed_paths: ["src/a.js"], results: [{ command: "npm test", status: 0 }, { command: "npm run lint", status: 0 }]
+  });
+  assert.throws(() => implicit.commands.release(["request", "ft-implicit", "--approval", "a1", "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+
+  // 2. Missing ticket fast_track opt-in
+  const noOptIn = setup("ft-no-optin", { risk: "low", verification: ["npm test", "npm run lint"] }, {
+    changed_paths: ["src/a.js"], results: [{ command: "npm test", status: 0 }, { command: "npm run lint", status: 0 }]
+  });
+  assert.throws(() => noOptIn.commands.release(["request", "ft-no-optin", "--approval", "a2", "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+
+  // 3. Reduced verification command set
+  const reduced = setup("ft-reduced", { risk: "low", fast_track: true, verification: ["node --version"] }, {
+    changed_paths: ["src/a.js"], results: [{ command: "node --version", status: 0 }]
+  });
+  assert.throws(() => reduced.commands.release(["request", "ft-reduced", "--approval", "a3", "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+
+  // 4. High-risk file change
+  for (const [idx, riskyPath] of ["package.json", ".github/workflows/ci.yml", "migrations/001.sql"].entries()) {
+    const risky = setup(`ft-risky-${idx}`, { risk: "low", fast_track: true, verification: ["npm test", "npm run lint"] }, {
+      changed_paths: [riskyPath], results: [{ command: "npm test", status: 0 }, { command: "npm run lint", status: 0 }]
+    });
+    assert.throws(() => risky.commands.release(["request", `ft-risky-${idx}`, "--approval", `ar${idx}`, "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+  }
+
+  // 5. Out-of-scope owned_paths shows FAIL(1) and blocks Fast-Track
+  const outOfScope = setup("ft-scope", { risk: "low", fast_track: true, owned_paths: ["src/**"], verification: ["npm test", "npm run lint"] }, {
+    changed_paths: ["docs/readme.md"], results: [{ command: "npm test", status: 0 }, { command: "npm run lint", status: 0 }]
+  });
+  assert.throws(() => outOfScope.commands.release(["request", "ft-scope", "--approval", "as1", "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+  const history = createHistoryCommand({ root, parseArgs, reviewFingerprint: fingerprint, log: () => {} });
+  history(["review", "--project", "demo", "--request", "ft-scope", "--ticket", "t1", "--fingerprint", "verified-guards", "--result", "accepted", "--reason", "checked"]);
+  outOfScope.commands.release(["request", "ft-scope", "--approval", "as2", "--summary", "s", "--operation", "commit", "--message", "fix: a"]);
+  assert.ok(outOfScope.logs.some((line) => line.includes("changed_files=1 | owned_paths=FAIL(1)") && line.includes("mode=human-reviewed")));
+
+  // 6. Unmeasured changed_paths blocks Fast-Track and reports UNKNOWN/UNKNOWN honestly after human review
+  const unmeasured = setup("ft-unknown", { risk: "low", fast_track: true, owned_paths: ["src/**"], verification: ["npm test", "npm run lint"] }, {
+    results: [{ command: "npm test", status: 0 }, { command: "npm run lint", status: 0 }]
+  }, { status: 1, stdout: "", stderr: "git unavailable" });
+  assert.throws(() => unmeasured.commands.release(["request", "ft-unknown", "--approval", "au1", "--summary", "s", "--operation", "commit", "--message", "fix: a"]), /accepted user review/);
+  history(["review", "--project", "demo", "--request", "ft-unknown", "--ticket", "t1", "--fingerprint", "verified-guards", "--result", "accepted", "--reason", "checked"]);
+  unmeasured.commands.release(["request", "ft-unknown", "--approval", "au2", "--summary", "s", "--operation", "commit", "--message", "fix: a"]);
+  assert.ok(unmeasured.logs.some((line) => line.includes("changed_files=UNKNOWN | owned_paths=UNKNOWN")));
+
+  // 7. Missing owned_paths reports UNCONFIGURED honestly
+  const unconfigured = setup("ft-unconfig", { risk: "low", fast_track: true, verification: ["npm test", "npm run lint"] }, {
+    changed_paths: ["src/a.js"], results: [{ command: "npm test", status: 0 }, { command: "npm run lint", status: 0 }]
+  });
+  unconfigured.commands.release(["request", "ft-unconfig", "--approval", "ac1", "--summary", "s", "--operation", "commit", "--message", "fix: a"]);
+  assert.ok(unconfigured.logs.some((line) => line.includes("changed_files=1 | owned_paths=UNCONFIGURED") && line.includes("mode=fast-track")));
 });

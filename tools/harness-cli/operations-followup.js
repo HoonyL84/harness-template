@@ -13,7 +13,7 @@ const { validateRequestPlan } = require("./request-plan");
 const hash = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const store = root => path.join(root, ".harness/local/followups.json");
 const empty = () => ({ entries: [] });
-const eligible = new Set(["RUNNING", "VERIFYING", "BLOCKED", "REVIEW_READY"]);
+const eligible = new Set(["RUNNING", "VERIFYING", "BLOCKED", "REVIEW_READY", "COMPLETED"]);
 
 /** Derive publication facts from evidence, not from a claim in an AI response. */
 function currentFacts(root) {
@@ -22,13 +22,23 @@ function currentFacts(root) {
   for (const state of readJsonDirectory(path.join(root, ".harness/local/executions"))) {
     for (const ticket of state?.tickets || []) {
       if (!eligible.has(ticket.status)) continue;
+      const validFingerprints = new Set([
+        ticket.verification?.content_fingerprint,
+        ticket.committed_sha ? ticket.verification?.reviewed_content_fingerprint : null
+      ].filter(Boolean));
       const review = [...reviews].reverse().find(e => e.kind === "USER_REVIEW" && e.request_id === state.request_id
-        && e.ticket_id === ticket.ticket_id && e.project_id === ticket.project_id && e.fingerprint === ticket.verification?.content_fingerprint);
-      const status = ticket.status === "REVIEW_READY" && review
-        ? review.status === "accepted" ? "COMPLETED" : "CHANGES_REQUESTED" : ticket.status;
+        && e.ticket_id === ticket.ticket_id && e.project_id === ticket.project_id && validFingerprints.has(e.fingerprint));
+      const evidenceFingerprint = (ticket.committed_sha && ticket.verification?.reviewed_content_fingerprint)
+        ? ticket.verification.reviewed_content_fingerprint
+        : ticket.verification?.content_fingerprint;
+      const status = ticket.status === "COMPLETED"
+        ? "COMPLETED"
+        : (ticket.status === "REVIEW_READY" && review
+          ? (review.status === "accepted" ? "COMPLETED" : "CHANGES_REQUESTED")
+          : ticket.status);
       facts.push({ request_id: state.request_id, ticket_id: ticket.ticket_id, project_id: ticket.project_id, goal: ticket.goal,
         status, attempts: ticket.runner?.attempts || 0, source: ticket.source || null, worktree: ticket.worktree, ticket_kind: ticket.ticket_kind || "development",
-        verification: ticket.verification ? { fingerprint: ticket.verification.content_fingerprint,
+        verification: ticket.verification ? { fingerprint: evidenceFingerprint,
           ...(ticket.verification.mode === "artifact" ? { mode: "artifact", artifacts: ticket.verification.artifacts, acceptance_checklist: ticket.verification.acceptance_checklist } : {}),
           results: (ticket.verification.results || []).map(r => ({ command: r.command, status: r.status })) } : null,
         review_id: review?.event_id || null });
@@ -95,7 +105,11 @@ function assertFollowup(root, binding, config, reviewFingerprint) {
   if (state && plan) assertExecutionMatchesPlan(state, validateRequestPlan(plan), root);
   const ticket = state?.tickets?.find(t => t.ticket_id === entry.fact.ticket_id && t.project_id === entry.fact.project_id);
   if (ticket && isArtifactTicket(ticket) && ticket.verification) assertArtifactEvidence(ticket);
-  if (entry.fact.verification && (!reviewFingerprint || reviewFingerprint(entry.fact.worktree) !== entry.fact.verification.fingerprint)) {
+  const allowedFingerprints = new Set([
+    entry.fact.verification?.fingerprint,
+    ticket?.committed_sha ? ticket.verification?.content_fingerprint : null
+  ].filter(Boolean));
+  if (entry.fact.verification && (!reviewFingerprint || !allowedFingerprints.has(reviewFingerprint(entry.fact.worktree)))) {
     throw new Error("Follow-up verified files changed; reverify before publication");
   }
 }

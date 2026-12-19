@@ -447,3 +447,32 @@ test("execution advance succeeds after sync-base when main advances forward", ()
   assert.equal(advanced.tickets[1].status, "PREPARED");
   assert.equal(advanced.tickets[1].base_commit, "commit01");
 });
+
+test("review-ready records actual changed_paths from git status including new and modified files", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-review-changed-paths-"));
+  const { projectPath, state } = setupMultiProjectFixture(root);
+  const current = JSON.parse(fs.readFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), "utf8"));
+  current.tickets[0].status = "PREPARED";
+  current.tickets[0].base_commit = "base000";
+  fs.mkdirSync(current.tickets[0].worktree, { recursive: true });
+  fs.writeFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), JSON.stringify(current));
+
+  const command = createExecutionCommand({
+    root,
+    parseArgs: parseExecutionTestArgs,
+    reviewFingerprint: () => "fp-paths",
+    runCommand: () => ({ status: 0, stdout: "ok", stderr: "" }),
+    runGit: (args, cwd) => {
+      assert.equal(cwd, current.tickets[0].worktree);
+      if (args[0] === "status") return { status: 0, stdout: " M src/app.js\0?? src/new.js\0" };
+      if (args[0] === "diff") return { status: 0, stdout: "" };
+      if (projectPath && args[0] === "branch") return { status: 0, stdout: state.tickets[0].branch };
+      return { status: 0, stdout: "" };
+    },
+    tokenizeCommand: (v) => v.split(" "),
+    log: () => {}
+  });
+
+  const ready = command(["review-ready", "demo", "--ticket", "first"]);
+  assert.deepEqual(ready.tickets[0].verification.changed_paths, ["src/app.js", "src/new.js"]);
+});

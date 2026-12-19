@@ -522,3 +522,54 @@ test("dashboard --project isolates tickets, recomputes execution status and scop
   assert.equal(multiExec.status, "BLOCKED");
   assert.deepEqual(multiExec.tickets.map(ticket => ticket.ticket_id), ["ad-serving-opt", "pay-ledger-fix"]);
 });
+
+test("dashboard --notify retries only failed channels after partial delivery", async t => {
+  const { sendNotification } = require("../../tools/harness-cli/notification-utils");
+  const f = fixture(t);
+  f.save(".harness/local/projects.json", {
+    schema_version: "1.0",
+    projects: { alpha: { path: f.root } }
+  });
+  const calls = [];
+  let failSlack = true;
+  const env = { TELEGRAM_BOT_TOKEN: "tg-token", TELEGRAM_CHAT_ID: "12345", SLACK_WEBHOOK_URL: "https://hooks.slack.test/services/a/b/c" };
+  const commands = createControlPlaneCommands({
+    root: f.root,
+    parseArgs: args => ({ positional: [], options: Object.fromEntries(args.filter(a => a.startsWith("--")).map(a => [a.slice(2), true])) }),
+    reviewFingerprint: () => "x",
+    runGit: () => ({ status: 0, stdout: "" }),
+    log: () => {},
+    env,
+    fetchImpl: () => { throw Error("no network"); },
+    notify: (status, message, taskId, projectIds, deliveryState) => sendNotification({
+      status, message, taskId, projectIds, deliveryState, env,
+      fetchImpl: async (url) => {
+        const channel = url.includes("telegram") ? "Telegram" : "Slack";
+        calls.push(channel);
+        if (channel === "Slack" && failSlack) return { ok: false, status: 500 };
+        return { ok: true, status: 200 };
+      }
+    })
+  });
+
+  const first = await commands.dashboard(["--notify"]);
+  assert.equal(first.duplicate, false);
+  assert.deepEqual(calls, ["Telegram", "Slack"]);
+  const storedAfterFirst = JSON.parse(fs.readFileSync(path.join(f.root, ".harness/local/notifications/sent.json"), "utf8"));
+  assert.equal(storedAfterFirst[0].status, "PENDING");
+  assert.deepEqual(storedAfterFirst[0].delivery.channels, { Telegram: "SENT", Slack: "PENDING" });
+
+  calls.length = 0;
+  failSlack = false;
+  const second = await commands.dashboard(["--notify"]);
+  assert.equal(second.duplicate, false);
+  assert.deepEqual(calls, ["Slack"]);
+  const storedAfterSecond = JSON.parse(fs.readFileSync(path.join(f.root, ".harness/local/notifications/sent.json"), "utf8"));
+  assert.equal(storedAfterSecond[0].status, "SENT");
+  assert.deepEqual(storedAfterSecond[0].delivery.channels, { Telegram: "SENT", Slack: "SENT" });
+
+  calls.length = 0;
+  const third = await commands.dashboard(["--notify"]);
+  assert.equal(third.duplicate, true);
+  assert.deepEqual(calls, []);
+});

@@ -13,6 +13,7 @@ const { createVerificationOwner } = require("./verification-lease");
 const { requireJiraFresh } = require("./jira-input");
 const { buildProjectContextBundle } = require("./project-context");
 const { isArtifactTicket, verifyArtifactTicket } = require("./ticket-artifacts");
+const { collectChangedPaths } = require("./release-guard");
 
 function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand, runGit, tokenizeCommand, log, env = process.env, fetchImpl = globalThis.fetch }) {
   const local = path.join(root, ".harness", "local");
@@ -293,6 +294,7 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
       let results;
       let fingerprint;
       let artifactVerification;
+      let changedPaths = null;
       try {
         const before = reviewFingerprint(claimedTicket.worktree);
         if (!before) throw new Error(`Could not fingerprint worktree: ${claimedTicket.worktree}`);
@@ -317,6 +319,7 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
         });
         fingerprint = reviewFingerprint(claimedTicket.worktree);
         if (!fingerprint || fingerprint !== before) throw new Error("Worktree changed during verification; reverify required");
+        changedPaths = collectChangedPaths(claimedTicket.worktree, claimedTicket.base_commit, runGit);
       } catch (error) {
         updateJsonLocked(file, null, (state) => {
           const ticket = state.tickets.find((item) => item.ticket_id === options.ticket);
@@ -344,6 +347,7 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
           summary: artifactVerification ? artifactVerification.summary : `${results.length} verification command(s) passed`,
           results,
           content_fingerprint: fingerprint,
+          ...(changedPaths !== null ? { changed_paths: changedPaths } : {}),
           recorded_at: new Date().toISOString()
         };
         return finalizeExecutionState(current);

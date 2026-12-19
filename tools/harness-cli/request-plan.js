@@ -6,7 +6,9 @@ const { normalizeJiraSource } = require("./jira-input");
 const { normalizeReadableLabels } = require("./jira-labels");
 const { isArtifactTicket, normalizeDeliverables, normalizeTicketKind } = require("./ticket-artifacts");
 
+const path = require("node:path");
 const { normalizeContextRefs } = require("./context-references");
+const { normalizePath } = require("./orchestration-utils");
 
 const SCHEMA_VERSION = "1.0";
 const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -96,6 +98,20 @@ function normalizeTestPlan(value) {
   ]));
 }
 
+function normalizeOwnedPaths(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error("Ticket owned_paths must be an array");
+  return value.map((item) => {
+    if (typeof item !== "string" || !item.trim()) throw new Error("Ticket owned_paths entries must be non-empty strings");
+    const normalized = normalizePath(item);
+    const segments = normalized.split("/");
+    if (!normalized || path.posix.isAbsolute(normalized) || normalized.includes(":") || segments.includes("..")) {
+      throw new Error(`Ticket owned_paths entry is invalid: ${item}`);
+    }
+    return normalized;
+  });
+}
+
 function createRequestPlan({ requestId, goal, projectIds = [], tickets = [], profiles, assumptions = [], exclusions = [], now = new Date().toISOString() }) {
   const id = requireId(requestId, "Request id");
   const normalizedGoal = String(goal || "").trim();
@@ -120,6 +136,10 @@ function createRequestPlan({ requestId, goal, projectIds = [], tickets = [], pro
     const tests = normalizeTestPlan(ticket.test_plan);
     const ticketKind = normalizeTicketKind(ticket.ticket_kind);
     const deliverables = normalizeDeliverables(ticket.deliverables, ticketKind);
+    if (ticket.fast_track !== undefined && typeof ticket.fast_track !== "boolean") {
+      throw new Error("Ticket fast_track must be boolean");
+    }
+    const ownedPaths = normalizeOwnedPaths(ticket.owned_paths);
     if (ticketKind !== "development" && (!acceptance.length || !steps.length)) throw new Error("Planning/design tickets require explicit acceptance criteria and steps");
     return {
       ticket_id: ticketId,
@@ -129,6 +149,8 @@ function createRequestPlan({ requestId, goal, projectIds = [], tickets = [], pro
       deliverables,
       priority: normalizePriority(ticket.priority),
       ...ticketRiskMetadata(ticket),
+      ...(ticket.fast_track === true ? { fast_track: true } : {}),
+      ...(ownedPaths && ownedPaths.length > 0 ? { owned_paths: ownedPaths } : {}),
       ...(ticket.labels !== undefined ? { labels: normalizeReadableLabels(ticket.labels) } : {}),
       ...(ticket.source ? {
         source: normalizeJiraSource(ticket.source),
@@ -187,6 +209,8 @@ function validateRequestPlan(plan) {
     || !/^planning-[a-f0-9-]{36}$/.test(plan.planning_evidence.id) || !/^[a-f0-9]{64}$/.test(plan.planning_evidence.fingerprint))) throw new Error("Invalid planning evidence binding");
   for (const ticket of plan.tickets) {
     if (ticket.title !== undefined && (typeof ticket.title !== "string" || !ticket.title.trim())) throw new Error("Ticket title must be a non-empty string");
+    if (ticket.fast_track !== undefined && typeof ticket.fast_track !== "boolean") throw new Error("Ticket fast_track must be boolean");
+    normalizeOwnedPaths(ticket.owned_paths);
     ticketRiskMetadata(ticket);
     normalizeContextRefs(ticket.context_refs);
     normalizeReadableLabels(ticket.labels);
