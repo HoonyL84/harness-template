@@ -420,3 +420,105 @@ test("dashboard --project filters overview, requests, executions, releases and o
   await assert.rejects(commands.dashboard(["--project"]), /Usage: dashboard/);
   await assert.rejects(commands.dashboard(["--project", "../bad"]), /kebab-case/);
 });
+
+test("dashboard --project isolates tickets, recomputes execution status and scopes notifications in multi-project records", async t => {
+  const f = fixture(t);
+  f.save(".harness/local/projects.json", {
+    schema_version: "1.0",
+    projects: { "ad-server": { path: f.root }, "payments-server": { path: f.root } }
+  });
+  f.save(".harness/local/requests/req-multi.json", {
+    request_id: "req-multi",
+    status: "APPROVED",
+    goal: "Multi project plan",
+    tickets: [
+      { ticket_id: "ad-serving-opt", project_id: "ad-server", title: "광고 서빙 개선" },
+      { ticket_id: "pay-ledger-fix", project_id: "payments-server", title: "결제 원장 점검" }
+    ]
+  });
+  f.save(".harness/local/executions/exec-multi.json", {
+    request_id: "exec-multi",
+    status: "BLOCKED",
+    goal: "Multi project exec",
+    updated_at: "2026-12-19T00:00:00.000Z",
+    tickets: [
+      { ticket_id: "ad-serving-opt", project_id: "ad-server", status: "REVIEW_READY", title: "광고 서빙 개선" },
+      { ticket_id: "pay-ledger-fix", project_id: "payments-server", status: "BLOCKED", error: "pg timeout", title: "결제 원장 점검" }
+    ]
+  });
+  f.save(".harness/local/executions/exec-pending.json", {
+    request_id: "exec-pending",
+    status: "BLOCKED",
+    goal: "Pending edge case",
+    updated_at: "2026-12-19T00:00:00.000Z",
+    tickets: [
+      { ticket_id: "ad-pending", project_id: "ad-server", status: "PENDING", title: "광고 대기 작업" },
+      { ticket_id: "pay-blocked", project_id: "payments-server", status: "BLOCKED", error: "pg timeout", title: "결제 차단 작업" }
+    ]
+  });
+  f.save(".harness/local/releases/rel-multi.json", {
+    approval_id: "rel-multi",
+    request_id: "exec-multi",
+    status: "PENDING",
+    fingerprint: "rm",
+    tickets: [
+      { ticket_id: "ad-serving-opt", project_id: "ad-server" },
+      { ticket_id: "pay-ledger-fix", project_id: "payments-server" }
+    ]
+  });
+  const valueParseArgs = args => {
+    const positional = [], options = {};
+    for (let i = 0; i < args.length; i++) {
+      if (args[i].startsWith("--")) {
+        const key = args[i].slice(2);
+        options[key] = i + 1 < args.length && !args[i + 1].startsWith("--") ? args[++i] : true;
+      } else positional.push(args[i]);
+    }
+    return { positional, options };
+  };
+  let text = "";
+  const notifications = [];
+  const commands = createControlPlaneCommands({
+    root: f.root, parseArgs: valueParseArgs, reviewFingerprint: () => "x",
+    runGit: () => ({ status: 0, stdout: "" }),
+    log: s => { text = s; },
+    notify: async (level, summary, event, projectIds) => {
+      notifications.push({ level, summary, event, projectIds });
+      return { sent: 1 };
+    },
+    fetchImpl: () => { throw Error("no network"); }, env: {}
+  });
+
+  const ad = await commands.dashboard(["--project", "ad-server", "--notify"]);
+  assert.deepEqual(ad.requests[0].tickets.map(ticket => ticket.ticket_id), ["ad-serving-opt"]);
+  assert.deepEqual(ad.executions.find(exec => exec.request_id === "exec-multi").tickets.map(ticket => ticket.ticket_id), ["ad-serving-opt"]);
+  assert.equal(ad.executions.find(exec => exec.request_id === "exec-multi").status, "REVIEW_READY");
+  assert.equal(ad.executions.find(exec => exec.request_id === "exec-pending").status, "PENDING");
+  assert.deepEqual(ad.releases[0].tickets.map(ticket => ticket.ticket_id), ["ad-serving-opt"]);
+  assert.equal(/blocked/i.test(ad.recovery.executions.find(exec => exec.request_id === "exec-multi").why), false);
+  assert.equal(text.includes("ad-serving-opt"), true);
+  assert.equal(text.includes("payments-server"), false);
+  assert.equal(text.includes("pay-ledger-fix"), false);
+  assert.equal(text.includes("BLOCKED"), false);
+  assert.equal(text.includes("pg timeout"), false);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].level, "success");
+  assert.deepEqual(notifications[0].projectIds, ["ad-server"]);
+
+  const pay = await commands.dashboard(["--project", "payments-server", "--notify"]);
+  assert.deepEqual(pay.requests[0].tickets.map(ticket => ticket.ticket_id), ["pay-ledger-fix"]);
+  assert.deepEqual(pay.executions.find(exec => exec.request_id === "exec-multi").tickets.map(ticket => ticket.ticket_id), ["pay-ledger-fix"]);
+  assert.equal(pay.executions.find(exec => exec.request_id === "exec-multi").status, "BLOCKED");
+  assert.deepEqual(pay.releases[0].tickets.map(ticket => ticket.ticket_id), ["pay-ledger-fix"]);
+  assert.equal(text.includes("pg timeout"), true);
+  assert.equal(text.includes("ad-server"), false);
+  assert.equal(text.includes("ad-serving-opt"), false);
+  assert.equal(notifications.length, 2);
+  assert.equal(notifications[1].level, "fail");
+  assert.deepEqual(notifications[1].projectIds, ["payments-server"]);
+
+  const unfiltered = await commands.dashboard([]);
+  const multiExec = unfiltered.executions.find(exec => exec.request_id === "exec-multi");
+  assert.equal(multiExec.status, "BLOCKED");
+  assert.deepEqual(multiExec.tickets.map(ticket => ticket.ticket_id), ["ad-serving-opt", "pay-ledger-fix"]);
+});
