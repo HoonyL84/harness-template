@@ -166,8 +166,9 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
               throw new Error(`Worktree changed after verification: ${ticket.ticket_id}; ${next}`);
             }
             const reviewState = assessTicketReview(ticket, latestUserReview(root, id, ticket));
-            if (reviewState.latestReview && !reviewState.accepted) {
-              throw new Error(`Ticket requires explicit accepted user review on the current verified snapshot before completion (latest=${reviewState.latestReview.status}): ${ticket.ticket_id}`);
+            if (!reviewState.accepted) {
+              const detail = reviewState.latestReview ? `latest=${reviewState.latestReview.status}` : "missing";
+              throw new Error(`Ticket requires explicit accepted user review on the current verified snapshot before completion (${detail}): ${ticket.ticket_id}`);
             }
             const dependent = state.tickets.find(t => t.status !== "COMPLETED" && !targets.includes(t)
               && t.depends_on.includes(ticket.ticket_id));

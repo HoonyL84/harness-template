@@ -458,6 +458,12 @@ test("execution allows planning sources to evolve after prepare while rejecting 
   fs.appendFileSync(path.join(projectPath, "docs/rules.md"), "Updated by merged PR\n");
   const reviewReady = execution(["review-ready", "work", "--ticket", "task-0"]);
   assert.equal(reviewReady.status, "REVIEW_READY");
+  const { appendHistory } = require("../../tools/harness-cli/work-history");
+  appendHistory(root, {
+    kind: "USER_REVIEW", status: "accepted", request_id: "work",
+    project_id: "demo", ticket_id: "task-0",
+    fingerprint: "fp-ok", reason: "Approved", timestamp: new Date().toISOString()
+  });
   const artifact = path.join(root, ".harness/local/planning", draft.evidence.id + ".json");
   const originalArtifact = fs.readFileSync(artifact, "utf8");
   const tampered = JSON.parse(originalArtifact);

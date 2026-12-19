@@ -159,8 +159,8 @@ function createAgentRunnerCommand({ root, parseArgs, invokeAgent, notify, review
   const local = path.join(root, ".harness", "local");
   const executionPath = (id) => path.join(local, "executions", `${validateProjectId(id)}.json`);
 
-  const commandRunner = async function (args) {
-    const { positional, options } = parseArgs(args);
+  const commandRunner = async function (args, parsed = parseArgs(args)) {
+    const { positional, options } = parsed;
     const [action, rawId] = positional;
     const id = validateProjectId(rawId);
     const filePath = executionPath(id);
@@ -266,17 +266,6 @@ function createAgentRunnerCommand({ root, parseArgs, invokeAgent, notify, review
 
       const project = registry.projects[claimedTicket.project_id];
       const profile = profiles[claimedTicket.project_id];
-      if (options["fast-track"]) {
-        updateJsonLocked(filePath, null, (current) => {
-          const ticket = current.tickets.find((item) => item.ticket_id === claimedTicket.ticket_id);
-          ticket.status = "BLOCKED";
-          ticket.error = `--fast-track has been removed; human review is always required before release: ${claimedTicket.ticket_id}`;
-          ticket.runner = { ...ticket.runner, lease_id: null, failed_at: new Date(now()).toISOString() };
-          queueRunnerOutcome(current, ticket);
-          return finalizeExecutionState(current, new Date(now()).toISOString());
-        });
-        break;
-      }
       const baselineFingerprint = reviewFingerprint(claimedTicket.worktree);
       if (!baselineFingerprint) {
         updateJsonLocked(filePath, null, (current) => {
@@ -456,7 +445,11 @@ function createAgentRunnerCommand({ root, parseArgs, invokeAgent, notify, review
     return state;
   };
   return async args => {
-    try { return await commandRunner(args); }
+    const parsed = parseArgs(args);
+    if (parsed.options["fast-track"] !== undefined) {
+      throw new Error("--fast-track has been removed; human review is always required before release");
+    }
+    try { return await commandRunner(args, parsed); }
     finally { if (!isReadOnlyCommand("runner", args)) safeCaptureFollowups(root, log); }
   };
 }

@@ -584,6 +584,25 @@ test("changes-requested followed by reverification never publishes COMPLETED unt
   assert.match(summaryInput(pageAfterAccept).summary, /Human review: COMPLETED/);
 });
 
+test("forced COMPLETED ticket without any user review stays REVIEW_READY in followup facts", async t => {
+  const { summaryInput } = require("../../tools/harness-cli/operations-followup");
+  const f = fixture(t);
+  await f.link();
+  await f.prepareState("REVIEW_READY");
+
+  const state = readJson(f.stateFile);
+  state.status = "COMPLETED";
+  state.tickets[0].status = "COMPLETED";
+  writeJsonAtomic(f.stateFile, state);
+
+  const intents = await f.operations(["audit"]);
+  assert.equal(intents.length, 2);
+  assert.ok(intents.every(entry => entry.fact.status === "REVIEW_READY" && entry.fact.review_id === null));
+  const confluence = intents.find(entry => entry.kind === "confluence-result");
+  assert.match(summaryInput(confluence).summary, /Human review: pending/);
+  assert.equal(summaryInput(confluence).summary.includes("Status: COMPLETED"), false);
+});
+
 test("followup publish minimizes executions directory scans while preserving pre-POST drift check", async t => {
   const f = fixture(t);
   await f.link();

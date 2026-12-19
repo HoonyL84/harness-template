@@ -342,24 +342,32 @@ test("runner enforces ticket retry policy, CLI caps, and repeated-error early st
   await resumedRunner(["run", "work", "--max-attempts", "5"]);
   assert.equal(postRecoveryCalls, 2);
 
-  // Removed --fast-track flag is rejected before model invocation
+  // Removed --fast-track flag is rejected before mutating ticket state, notifying, or invoking the model
   const disallowedFt = fixture({ ticketMetadata: { risk: "low" } });
   let ftModelCalls = 0;
+  let ftNotifyCalls = 0;
+  let ftProgressCalls = 0;
   const ftRunner = createAgentRunnerCommand({
     root: disallowedFt.root,
     parseArgs,
     invokeAgent: async () => { ftModelCalls += 1; return "diff --git a/src/a.js b/src/a.js\n"; },
-    notify: async () => {},
+    notify: async () => { ftNotifyCalls += 1; },
+    onProgress: async () => { ftProgressCalls += 1; },
     reviewFingerprint: () => "baseline",
     runCommand: () => ({ status: 0 }),
     runGit: () => ({ status: 0 }),
     tokenizeCommand: (value) => value.split(" "),
     log: () => {}
   });
-  const ftBlocked = await ftRunner(["run", "work", "--fast-track"]);
+  await assert.rejects(ftRunner(["run", "work", "--fast-track"]), /--fast-track has been removed/);
   assert.equal(ftModelCalls, 0);
-  assert.equal(ftBlocked.tickets[0].status, "BLOCKED");
-  assert.match(ftBlocked.tickets[0].error, /--fast-track has been removed/);
+  assert.equal(ftNotifyCalls, 0);
+  assert.equal(ftProgressCalls, 0);
+  const ftState = JSON.parse(fs.readFileSync(path.join(disallowedFt.root, ".harness", "local", "executions", "work.json"), "utf8"));
+  assert.equal(ftState.tickets[0].status, "PREPARED");
+  const ftResumed = await ftRunner(["run", "work"]);
+  assert.equal(ftModelCalls, 1);
+  assert.equal(ftResumed.tickets[0].status, "REVIEW_READY");
 
   const second = fixture({ retryPolicy: { max_attempts: 5, stop_on_same_error: false } });
   let cappedAttempts = 0;
