@@ -121,28 +121,24 @@ function createProjectCommand({ root, parseArgs, runGit, log }) {
     }
 
     if (action === "onboard") {
+      if (options["allow-fast-track"] !== undefined) {
+        throw new Error("--allow-fast-track has been removed; human review is always required before release");
+      }
       const id = validateProjectId(rawId);
       const project = registry.projects[id];
       if (!project) throw new Error(`Unknown project: ${id}`);
       const diagnosis = inspectGitProject(project.path, runGit);
       const files = discoverProjectContext(project.path);
       const targetPath = profilePath(id);
-      const existingDraft = options.approve ? readOnboardingProfile(targetPath) : null;
-      const fastTrackAllowed = options["allow-fast-track"] !== undefined
-        ? Boolean(options["allow-fast-track"])
-        : Boolean(existingDraft?.execution_policy?.fast_track_allowed);
-      const current = createOnboardingProfile(project, diagnosis, files, contextWarnings(files), new Date().toISOString(), {
-        fastTrackAllowed: Boolean(existingDraft?.execution_policy?.fast_track_allowed)
-      });
+      const current = createOnboardingProfile(project, diagnosis, files, contextWarnings(files));
       if (options.approve) {
-        const approved = updateJsonLocked(targetPath, null, (existing) => approveOnboardingProfile(existing, current, new Date().toISOString(), { fastTrackAllowed }));
-        print(options.json ? approved : `[APPROVED] ${id} onboarding profile ${approved.content_fingerprint.slice(0, 12)} (fast_track_allowed=${Boolean(approved.execution_policy?.fast_track_allowed)})`, options.json);
+        const approved = updateJsonLocked(targetPath, null, (existing) => approveOnboardingProfile(existing, current));
+        print(options.json ? approved : `[APPROVED] ${id} onboarding profile ${approved.content_fingerprint.slice(0, 12)}`, options.json);
         return approved;
       }
-      const draft = options["allow-fast-track"] ? createOnboardingProfile(project, diagnosis, files, contextWarnings(files), new Date().toISOString(), { fastTrackAllowed: true }) : current;
-      writeOnboardingProfile(targetPath, draft);
-      print(options.json ? draft : `[DRAFT] ${id} onboarding profile generated\n  fingerprint: ${draft.content_fingerprint}\n  context warnings: ${draft.context.warnings.length}\n  dirty source tree: ${draft.git.dirty}\n  fast_track_allowed: ${Boolean(draft.execution_policy?.fast_track_allowed)}`, options.json);
-      return draft;
+      writeOnboardingProfile(targetPath, current);
+      print(options.json ? current : `[DRAFT] ${id} onboarding profile generated\n  fingerprint: ${current.content_fingerprint}\n  context warnings: ${current.context.warnings.length}\n  dirty source tree: ${current.git.dirty}`, options.json);
+      return current;
     }
 
     if (action === "profile") {
@@ -164,7 +160,7 @@ function createProjectCommand({ root, parseArgs, runGit, log }) {
       return removed;
     }
 
-    throw new Error("Usage: project <add|list|show|check|context|onboard|profile|remove> [id] [--path <git-root>] [--bundle] [--approve] [--allow-fast-track] [--json]");
+    throw new Error("Usage: project <add|list|show|check|context|onboard|profile|remove> [id] [--path <git-root>] [--bundle] [--approve] [--json]");
   };
 }
 

@@ -44,3 +44,14 @@ test("notification CLI exposes pending lookup and rejects invalid retry IDs with
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /Usage: notifications/);
 });
+
+test("CLI help and version lazy-load only minimal modules", { skip: Boolean(process.env.NODE_V8_COVERAGE) }, () => {
+  const count = (arg) => {
+    const code = `process.argv=['node','${cli.replace(/\\/g, "/")}','${arg}']; const prev=process.stdout.write; process.stdout.write=()=>true; require('${cli.replace(/\\/g, "/")}'); process.stdout.write=prev; setTimeout(()=>{const n=Object.keys(require.cache).filter(k=>k.includes('harness-cli')).length; process.stdout.write(String(n));}, 30);`;
+    const r = spawnSync(process.execPath, ["-e", code], { cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return Number(r.stdout.trim());
+  };
+  assert.ok(count("help") <= 10, "help should lazy-load <= 10 harness-cli modules");
+  assert.ok(count("version") <= 10, "version should lazy-load <= 10 harness-cli modules");
+});

@@ -5,60 +5,12 @@ const crypto = require("crypto");
 const path = require("path");
 const os = require("os");
 const { spawn, spawnSync } = require("child_process");
-const { createProjectBootstrapCommand } = require("./project-bootstrap");
-const { createProjectCommand } = require("./project-command");
-const { createRequestCommand } = require("./request-command");
-const { createExecutionCommand } = require("./execution-command");
-const { createControlPlaneCommands } = require("./control-plane-command");
-const { createDeploymentCommand } = require("./deployment-ledger");
-const { appendHistory, createHistoryCommand, withHistory } = require("./work-history");
-const { createAtlassianCommand } = require("./atlassian-command");
-const { createAccountUsage } = require("./provider-account-usage");
-const { checkProviders } = require("./provider-connection");
-const { createFollowupCommand } = require("./operations-followup");
-const { createBackupCommand } = require("./backup-command");
-const { createStateTransitionNotifier } = require("./transition-notifier");
-const { createProviderUsageService } = require("./provider-usage");
-const { requestAgent } = require("./provider-request");
-const { observedUsage } = require("./model-eval-oracle");
-const { createModelEvalCommand } = require("./model-eval-command");
-const { createPlanningEvalCommand } = require("./planning-eval");
-const { selectModelRoute, taskAgentOptions } = require("./model-router");
-const { validateMemoryDirectory } = require("./memory-governance");
-const { createAgentRunnerCommand } = require("./agent-runner");
-const { buildAgentContext, resolveAgentTaskScope } = require("./agent-context");
-const { REPAIR_CONTRACT, validateRepairResponse } = require("./repair-evidence");
-const { createPublicationHook } = require("./operations-publish");
-const { repositoryContentFingerprint: calculateRepositoryContentFingerprint } = require("./content-fingerprint");
-const { createDiagnosticCommands } = require("./diagnostic-commands");
-const { printHelp } = require("./cli-help");
-const { createCleanupManifest, findGeneratedPaths, isCleanupManifestValid } = require("./cleanup-utils");
-const { createConfigLoader, isPlainObject } = require("./config");
-const { sendNotification: deliverNotification } = require("./notification-utils");
-const { blockActiveTask } = require("./task-blocker");
-const { commandOrchestrate, requireTaskOrchestrationReady } = require("./orchestration-command");
-const {
-  createProfileVerificationSteps,
-  createQuickProfileStep,
-  createQuickCacheKey,
-  detectVerificationProfiles,
-  inferQuickMappings,
-  selectQuickCommands,
-  shouldBlockVerificationFailure,
-  tokenizeCommand
-} = require("./verify-utils");
 const {
   dispatchCommand,
   getCommandMetadata,
   isRuntimeManagedEnv,
   shouldBypassConfig
 } = require("./cli-entrypoint");
-const { createAgentApiCommands } = require("./agent-api-command");
-const { createEnvCheckCleanupCommands } = require("./env-check-cleanup-command");
-const { createSingleRepoTaskCommands } = require("./single-repo-task-command");
-const { createAutonomyRecoverCommands } = require("./autonomy-recover-command");
-const { createVerifyCommands } = require("./verify-command");
-const { isValidLocalTaskName, normalizeTaskName } = require("./task-format");
 
 const ROOT = path.resolve(__dirname, "..", "..");
 process.chdir(ROOT);
@@ -179,6 +131,7 @@ function resolveTaskId({ strict = false } = {}) {
 
 function applyExplicitTaskOption(options) {
   if (!options.task) return;
+  const { isValidLocalTaskName, normalizeTaskName } = require("./task-format");
   const task = normalizeTaskName(options.task);
   if (!isValidLocalTaskName(task)) fail("--task must use safe ticket name characters (Korean/letters/numbers with hyphens)");
   const active = listTaskNames("active");
@@ -277,18 +230,21 @@ function parseEnvFile(relPath = ".env.local") {
   return parsed;
 }
 
-const loadConfig = createConfigLoader({ root: ROOT, fail });
+const cache = {};
+const lazy = (key, factory) => () => (cache[key] ||= factory());
 
-async function sendNotification(status, message) {
-  return deliverNotification({
-    status,
-    message,
-    taskId: resolveTaskId(),
-    env: process.env,
-    fetchImpl: globalThis.fetch,
-    log
-  });
-}
+const getConfigModule = lazy("configMod", () => require("./config"));
+const getConfigLoader = lazy("loadConfig", () => getConfigModule().createConfigLoader({ root: ROOT, fail }));
+const loadConfig = () => getConfigLoader()();
+
+const sendNotification = async (status, message) => require("./notification-utils").sendNotification({
+  status,
+  message,
+  taskId: resolveTaskId(),
+  env: process.env,
+  fetchImpl: globalThis.fetch,
+  log
+});
 
 function runExternalGit(args, cwd) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
@@ -299,6 +255,9 @@ function runExternalGit(args, cwd) {
     error: result.error
   };
 }
+
+const reviewFingerprint = (worktree) => require("./content-fingerprint").repositoryContentFingerprint(worktree, runExternalGit);
+const repositoryContentFingerprint = () => reviewFingerprint(ROOT);
 
 function ensureEnvLocal() {
   const localPath = path.join(ROOT, ".env.local");
@@ -320,7 +279,7 @@ function isPlaceholder(value) {
   return !value || value.startsWith("your_") || value === "sk-..." || value === "sk-ant-..." || value === "AIza...";
 }
 
-const providerUsage = createProviderUsageService({ root: ROOT, env: process.env, isPlaceholder });
+const getProviderUsage = lazy("providerUsage", () => require("./provider-usage").createProviderUsageService({ root: ROOT, env: process.env, isPlaceholder }));
 
 function parseArgs(argv) {
   const positional = [];
@@ -382,6 +341,7 @@ function gitPublishAction() {
 }
 
 function reportMemoryFormat(output = log) {
+  const { validateMemoryDirectory } = require("./memory-governance");
   output("[Memory] Format/path lint only; factual accuracy and freshness are not verified.");
   try {
     const result = validateMemoryDirectory(ROOT);
@@ -394,294 +354,143 @@ function reportMemoryFormat(output = log) {
   }
 }
 
-function repositoryContentFingerprint() {
-  return calculateRepositoryContentFingerprint(ROOT, runExternalGit);
-}
+const getAgentApi = lazy("agentApi", () => {
+  const { buildAgentContext, resolveAgentTaskScope } = require("./agent-context");
+  const { selectModelRoute } = require("./model-router");
+  const { requestAgent } = require("./provider-request");
+  const { observedUsage } = require("./model-eval-oracle");
+  const { checkProviders } = require("./provider-connection");
+  const { createAccountUsage } = require("./provider-account-usage");
+  return require("./agent-api-command").createAgentApiCommands({
+    ROOT, VALID_ROLES, parseEnvFile, parseArgs, applyExplicitTaskOption, resolveTaskId, fail, log, exists, readText, writeText, ensureDir,
+    fileTimestamp, currentTimestamp, loadConfig, buildAgentContext, resolveAgentTaskScope, selectModelRoute, renderPrompt, requestAgent,
+    observedUsage, providerUsage: getProviderUsage(), checkProviders, createAccountUsage, isPlaceholder,
+    getProviderRequestCount: () => providerRequestCount,
+    setProviderRequestCount: value => { providerRequestCount = value; }
+  });
+});
 
-const {
-  commandContext,
-  postJson,
-  invokeBoundedAgent,
-  commandRunAgent,
-  commandProvider
-} = createAgentApiCommands({
-  ROOT,
-  VALID_ROLES,
-  parseEnvFile,
-  parseArgs,
-  applyExplicitTaskOption,
-  resolveTaskId,
-  fail,
-  log,
-  exists,
-  readText,
-  writeText,
-  ensureDir,
-  fileTimestamp,
-  currentTimestamp,
-  loadConfig,
-  buildAgentContext,
-  resolveAgentTaskScope,
-  selectModelRoute,
-  renderPrompt,
-  requestAgent,
-  observedUsage,
-  providerUsage,
-  checkProviders,
-  createAccountUsage,
-  isPlaceholder,
+const getEnvCheckCleanup = lazy("envCheckCleanup", () => {
+  const { createCleanupManifest, findGeneratedPaths, isCleanupManifestValid } = require("./cleanup-utils");
+  return require("./env-check-cleanup-command").createEnvCheckCleanupCommands({
+    ROOT, fs, path, crypto, log, fail, exists, readText, writeText, removeIfExists, ensureDir, run, commandExists, parseEnvFile, parseArgs,
+    currentTimestamp, getGitBranch, hasGitRemoteOrigin, ensureEnvLocal, isPlaceholder, providerUsage: getProviderUsage(), loadConfig,
+    reportMemoryFormat, resolveTaskId, normalizeRepoPath, findGeneratedPaths, createCleanupManifest, isCleanupManifestValid,
+    isPlainObject: getConfigModule().isPlainObject,
+    isRuntimeManagedEnv
+  });
+});
+
+const getVerify = lazy("verify", () => {
+  const verifyUtils = require("./verify-utils");
+  const { REPAIR_CONTRACT, validateRepairResponse } = require("./repair-evidence");
+  const { blockActiveTask } = require("./task-blocker");
+  return require("./verify-command").createVerifyCommands({
+    ROOT, fs, os, crypto, path, parseEnvFile, parseArgs, applyExplicitTaskOption, resolveTaskId, fail, log, loadConfig, ensureDir,
+    fileTimestamp, currentTimestamp, exists, readText, writeText, run, runAsync, reportMemoryFormat, repositoryContentFingerprint,
+    sendNotification, extractUnifiedDiff, validateRepairResponse, REPAIR_CONTRACT,
+    validateAutoFixPatch: patch => getAutonomyRecover().validateAutoFixPatch(patch),
+    applyGitPatch,
+    commandRunAgent: (...args) => getAgentApi().commandRunAgent(...args),
+    recordCleanupCandidates: (...args) => getEnvCheckCleanup().recordCleanupCandidates(...args),
+    tokenizeCommand: verifyUtils.tokenizeCommand,
+    detectVerificationProfiles: verifyUtils.detectVerificationProfiles,
+    inferQuickMappings: verifyUtils.inferQuickMappings,
+    selectQuickCommands: verifyUtils.selectQuickCommands,
+    createQuickCacheKey: verifyUtils.createQuickCacheKey,
+    createQuickProfileStep: verifyUtils.createQuickProfileStep,
+    createProfileVerificationSteps: verifyUtils.createProfileVerificationSteps,
+    shouldBlockVerificationFailure: verifyUtils.shouldBlockVerificationFailure,
+    blockActiveTask,
+    isPlainObject: getConfigModule().isPlainObject
+  });
+});
+
+const getSingleRepoTask = lazy("singleRepoTask", () => require("./single-repo-task-command").createSingleRepoTaskCommands({
+  ROOT, VALID_TYPES, parseArgs, fail, log, exists, readText, writeText, moveFile, removeIfExists, listTaskNames, gitPublishAction,
+  hasGitRemoteOrigin, run, currentTimestamp,
+  requireTaskOrchestrationReady: (...args) => require("./orchestration-command").requireTaskOrchestrationReady(...args),
+  getFullVerifyRecord: (...args) => getVerify().getFullVerifyRecord(...args),
+  requireCurrentVerifiedContent: (...args) => getVerify().requireCurrentVerifiedContent(...args),
+  appendHistory: (...args) => require("./work-history").appendHistory(...args)
+}));
+
+const getAutonomyRecover = lazy("autonomyRecover", () => require("./autonomy-recover-command").createAutonomyRecoverCommands({
+  ROOT, path, AUTONOMY_STATE_REL, AUTO_FIX_ALLOWED_EXTENSIONS, parseEnvFile, parseArgs, fail, log, exists, readText, writeText,
+  listTaskNames, loadConfig, normalizeRepoPath, extractUnifiedDiff, extractJson, applyGitPatch, run, currentTimestamp, fileTimestamp,
+  gitPublishAction,
+  ensureCurrentTicket: (...args) => getSingleRepoTask().ensureCurrentTicket(...args),
+  createPlannedTickets: (...args) => getSingleRepoTask().createPlannedTickets(...args),
+  verifyCurrentTicket: (...args) => getVerify().verifyCurrentTicket(...args),
+  verifyCurrentTicketInProcess: (...args) => getVerify().verifyCurrentTicketInProcess(...args),
+  dirtyPaths: (...args) => getVerify().dirtyPaths(...args),
+  getFullVerifyRecord: (...args) => getVerify().getFullVerifyRecord(...args),
+  repositoryContentFingerprint,
+  commandRunAgent: (...args) => getAgentApi().commandRunAgent(...args),
+  renderPrompt
+}));
+
+const getProject = lazy("project", () => require("./project-command").createProjectCommand({ root: ROOT, parseArgs, runGit: runExternalGit, log }));
+const getBootstrap = lazy("bootstrap", () => require("./project-bootstrap").createProjectBootstrapCommand({ root: ROOT, parseArgs, runGit: runExternalGit, log }));
+const getExecution = lazy("execution", () => require("./execution-command").createExecutionCommand({
+  root: ROOT, parseArgs, reviewFingerprint, runCommand: run, runGit: runExternalGit,
+  tokenizeCommand: require("./verify-utils").tokenizeCommand, log
+}));
+const getRequest = lazy("request", () => require("./request-command").createRequestCommand({
+  root: ROOT, parseArgs, log,
+  invokeAgent: (...args) => getAgentApi().invokeBoundedAgent(...args),
+  prepareExecution: (...args) => getExecution()(...args)
+}));
+const getAtlassian = lazy("atlassian", () => require("./atlassian-command").createAtlassianCommand({ root: ROOT, parseArgs, log, reviewFingerprint }));
+const getQuietAtlassian = lazy("quietAtlassian", () => require("./atlassian-command").createAtlassianCommand({ root: ROOT, parseArgs, log: () => {}, reviewFingerprint }));
+const getOperations = lazy("operations", () => require("./operations-followup").createFollowupCommand({ root: ROOT, parseArgs, log, atlassian: getAtlassian(), reviewFingerprint }));
+const getPublicationHook = lazy("publicationHook", () => require("./operations-publish").createPublicationHook({
+  parseArgs, log,
+  flush: require("./operations-followup").createFollowupCommand({ root: ROOT, parseArgs, log: () => {}, atlassian: getQuietAtlassian(), reviewFingerprint })
+}));
+const getControlPlane = lazy("controlPlane", () => require("./control-plane-command").createControlPlaneCommands({
+  root: ROOT, parseArgs,
+  notify: (status, message, taskId, projectIds, deliveryState) => require("./notification-utils").sendNotification({ status, message, taskId, projectIds, deliveryState, env: process.env, fetchImpl: globalThis.fetch, log }),
+  reviewFingerprint, runGit: runExternalGit,
+  checkAtlassian: () => getAtlassian()(["check"]),
+  log
+}));
+const getRunner = lazy("runner", () => require("./agent-runner").createAgentRunnerCommand({
+  onProgress: id => getPublicationHook()("runner", ["run", id]),
+  root: ROOT, parseArgs,
+  invokeAgent: (prompt, ticket) => getAgentApi().commandRunAgent(
+    [...require("./model-router").taskAgentOptions(ticket), prompt],
+    {
+      title: ticket.title, goal: ticket.goal, project_id: ticket.project_id, request_id: ticket.request_id, ticket_id: ticket.ticket_id,
+      priority: ticket.priority, risk: ticket.risk, risk_source: ticket.risk_source, ticket_kind: ticket.ticket_kind,
+      scope: ticket.scope, attempt: ticket.attempt, full_context: ticket.full_context, repair_required: ticket.repair_required
+    }
+  ),
+  notify: (status, message, taskId, projectIds, deliveryState) => require("./notification-utils").sendNotification({ status, message, taskId, projectIds, deliveryState, env: process.env, fetchImpl: globalThis.fetch, log }),
+  reviewFingerprint, runCommand: run, runGit: runExternalGit,
+  tokenizeCommand: require("./verify-utils").tokenizeCommand, log
+}));
+const getDeployment = lazy("deployment", () => require("./deployment-ledger").createDeploymentCommand({ root: ROOT, parseArgs, runGit: runExternalGit, log }));
+const getBackup = lazy("backup", () => require("./backup-command").createBackupCommand({ root: ROOT, parseArgs, log }));
+const getModelEval = lazy("modelEval", () => require("./model-eval-command").createModelEvalCommand({ root: ROOT, parseArgs, log, invokeAgent: (...args) => getAgentApi().invokeBoundedAgent(...args) }));
+const getHistory = lazy("history", () => require("./work-history").createHistoryCommand({ root: ROOT, parseArgs, log, reviewFingerprint }));
+const getTransitionNotifier = lazy("transitionNotifier", () => require("./transition-notifier").createStateTransitionNotifier({
+  root: ROOT, parseArgs,
+  notify: (status, message, taskId, projectIds, deliveryState) => require("./notification-utils").sendNotification({ status, message, taskId, projectIds, deliveryState, env: process.env, fetchImpl: globalThis.fetch, log: message => process.stderr.write(`${message}\n`) }),
+  log: message => process.stderr.write(`${message}\n`)
+}));
+const getDiagnostics = lazy("diagnostics", () => require("./diagnostic-commands").createDiagnosticCommands({
+  ROOT, parseArgs, fail, log,
+  validateAutoFixPatch: (...args) => getAutonomyRecover().validateAutoFixPatch(...args),
+  validateL5Patch: (...args) => getAutonomyRecover().validateL5Patch(...args),
+  renderPrompt, readText, VALID_ROLES,
+  postJson: (...args) => getAgentApi().postJson(...args),
+  assessRecovery: (...args) => getAutonomyRecover().assessRecovery(...args),
   getProviderRequestCount: () => providerRequestCount,
   setProviderRequestCount: value => { providerRequestCount = value; }
-});
+}));
 
-const {
-  commandCheck,
-  commandScanDrift,
-  commandCleanup,
-  recordCleanupCandidates
-} = createEnvCheckCleanupCommands({
-  ROOT,
-  fs,
-  path,
-  crypto,
-  log,
-  fail,
-  exists,
-  readText,
-  writeText,
-  removeIfExists,
-  ensureDir,
-  run,
-  commandExists,
-  parseEnvFile,
-  parseArgs,
-  currentTimestamp,
-  getGitBranch,
-  hasGitRemoteOrigin,
-  ensureEnvLocal,
-  isPlaceholder,
-  providerUsage,
-  loadConfig,
-  reportMemoryFormat,
-  resolveTaskId,
-  normalizeRepoPath,
-  findGeneratedPaths,
-  createCleanupManifest,
-  isCleanupManifestValid,
-  isPlainObject,
-  isRuntimeManagedEnv
-});
-
-let validateAutoFixPatchRef = null;
-
-const {
-  verifyCurrentTicket,
-  verifyCurrentTicketInProcess,
-  dirtyPaths,
-  requireCurrentVerifiedContent,
-  getFullVerifyRecord,
-  commandVerify
-} = createVerifyCommands({
-  ROOT,
-  fs,
-  os,
-  crypto,
-  path,
-  parseEnvFile,
-  parseArgs,
-  applyExplicitTaskOption,
-  resolveTaskId,
-  fail,
-  log,
-  loadConfig,
-  ensureDir,
-  fileTimestamp,
-  currentTimestamp,
-  exists,
-  readText,
-  writeText,
-  run,
-  runAsync,
-  reportMemoryFormat,
-  repositoryContentFingerprint,
-  sendNotification,
-  extractUnifiedDiff,
-  validateRepairResponse,
-  REPAIR_CONTRACT,
-  validateAutoFixPatch: patch => validateAutoFixPatchRef(patch),
-  applyGitPatch,
-  commandRunAgent,
-  recordCleanupCandidates,
-  tokenizeCommand,
-  detectVerificationProfiles,
-  inferQuickMappings,
-  selectQuickCommands,
-  createQuickCacheKey,
-  createQuickProfileStep,
-  createProfileVerificationSteps,
-  shouldBlockVerificationFailure,
-  blockActiveTask,
-  isPlainObject
-});
-
-const {
-  commandCreateTicket,
-  commandStartTicket,
-  commandCompleteTask,
-  createPlannedTickets,
-  ensureCurrentTicket
-} = createSingleRepoTaskCommands({
-  ROOT,
-  VALID_TYPES,
-  parseArgs,
-  fail,
-  log,
-  exists,
-  readText,
-  writeText,
-  moveFile,
-  removeIfExists,
-  listTaskNames,
-  gitPublishAction,
-  hasGitRemoteOrigin,
-  run,
-  currentTimestamp,
-  requireTaskOrchestrationReady,
-  getFullVerifyRecord,
-  requireCurrentVerifiedContent,
-  appendHistory
-});
-
-const {
-  validateL5Patch,
-  validateAutoFixPatch,
-  assessRecovery,
-  commandRecover,
-  commandAutonomy
-} = createAutonomyRecoverCommands({
-  ROOT,
-  path,
-  AUTONOMY_STATE_REL,
-  AUTO_FIX_ALLOWED_EXTENSIONS,
-  parseEnvFile,
-  parseArgs,
-  fail,
-  log,
-  exists,
-  readText,
-  writeText,
-  listTaskNames,
-  loadConfig,
-  normalizeRepoPath,
-  extractUnifiedDiff,
-  extractJson,
-  applyGitPatch,
-  run,
-  currentTimestamp,
-  fileTimestamp,
-  gitPublishAction,
-  ensureCurrentTicket,
-  createPlannedTickets,
-  verifyCurrentTicket,
-  verifyCurrentTicketInProcess,
-  dirtyPaths,
-  getFullVerifyRecord,
-  repositoryContentFingerprint,
-  commandRunAgent,
-  renderPrompt
-});
-validateAutoFixPatchRef = validateAutoFixPatch;
-
-const commandProject = createProjectCommand({
-  root: ROOT,
-  parseArgs,
-  runGit: runExternalGit,
-  log
-});
-
-const commandBootstrap = createProjectBootstrapCommand({
-  root: ROOT,
-  parseArgs,
-  runGit: runExternalGit,
-  log
-});
-
-const commandExecution = createExecutionCommand({
-  root: ROOT,
-  parseArgs,
-  reviewFingerprint: (worktree) => calculateRepositoryContentFingerprint(worktree, runExternalGit),
-  runCommand: run,
-  runGit: runExternalGit,
-  tokenizeCommand,
-  log
-});
-const commandRequest = createRequestCommand({
-  root: ROOT,
-  parseArgs,
-  log,
-  invokeAgent: invokeBoundedAgent,
-  prepareExecution: commandExecution
-});
-const controlPlane = createControlPlaneCommands({
-  root: ROOT,
-  parseArgs,
-  notify: (status, message, taskId, projectIds, deliveryState) => deliverNotification({ status, message, taskId, projectIds, deliveryState, env: process.env, fetchImpl: globalThis.fetch, log }),
-  reviewFingerprint: (worktree) => calculateRepositoryContentFingerprint(worktree, runExternalGit),
-  runGit: runExternalGit,
-  checkAtlassian: () => createAtlassianCommand({ root: ROOT, parseArgs, log: () => {}, reviewFingerprint: worktree => calculateRepositoryContentFingerprint(worktree, runExternalGit) })(["check"]),
-  log
-});
-const commandRunner = createAgentRunnerCommand({
-  onProgress: id => publishManagedFollowups("runner", ["run", id]),
-  root: ROOT,
-  parseArgs,
-  invokeAgent: (prompt, ticket) => commandRunAgent([...taskAgentOptions(ticket), prompt],
-    {
-      title: ticket.title,
-      goal: ticket.goal,
-      project_id: ticket.project_id,
-      request_id: ticket.request_id,
-      ticket_id: ticket.ticket_id,
-      priority: ticket.priority,
-      risk: ticket.risk,
-      risk_source: ticket.risk_source,
-      ticket_kind: ticket.ticket_kind,
-      scope: ticket.scope,
-      attempt: ticket.attempt,
-      full_context: ticket.full_context,
-      repair_required: ticket.repair_required
-    }),
-  notify: (status, message, taskId, projectIds, deliveryState) => deliverNotification({ status, message, taskId, projectIds, deliveryState, env: process.env, fetchImpl: globalThis.fetch, log }),
-  reviewFingerprint: (worktree) => calculateRepositoryContentFingerprint(worktree, runExternalGit),
-  runCommand: run,
-  runGit: runExternalGit,
-  tokenizeCommand,
-  log
-});
-const commandDeployment = createDeploymentCommand({ root: ROOT, parseArgs, runGit: runExternalGit, log });
-const commandBackup = createBackupCommand({ root: ROOT, parseArgs, log });
-const commandModelEval = createModelEvalCommand({ root: ROOT, parseArgs, log, invokeAgent: invokeBoundedAgent });
-const commandPlanningEval = args => createPlanningEvalCommand({ root: ROOT, parseArgs, log, invokeAgent: invokeBoundedAgent })(args);
-const commandHistory = createHistoryCommand({ root: ROOT, parseArgs, log,
-  reviewFingerprint: worktree => calculateRepositoryContentFingerprint(worktree, runExternalGit) });
-const commandAtlassian = createAtlassianCommand({ root: ROOT, parseArgs, log,
-  reviewFingerprint: worktree => calculateRepositoryContentFingerprint(worktree, runExternalGit) });
-const commandOperations = createFollowupCommand({ root: ROOT, parseArgs, log, atlassian: commandAtlassian,
-  reviewFingerprint: worktree => calculateRepositoryContentFingerprint(worktree, runExternalGit) });
-const quietAtlassian = createAtlassianCommand({ root: ROOT, parseArgs, log: () => {},
-  reviewFingerprint: worktree => calculateRepositoryContentFingerprint(worktree, runExternalGit) });
-const publishManagedFollowups = createPublicationHook({ parseArgs, log,
-  flush: createFollowupCommand({ root: ROOT, parseArgs, log: () => {}, atlassian: quietAtlassian,
-    reviewFingerprint: worktree => calculateRepositoryContentFingerprint(worktree, runExternalGit) }) });
-const notifyStateTransition = createStateTransitionNotifier({
-  root: ROOT,
-  parseArgs,
-  notify: (status, message, taskId, projectIds, deliveryState) => deliverNotification({ status, message, taskId, projectIds, deliveryState,
-    env: process.env, fetchImpl: globalThis.fetch, log: message => process.stderr.write(`${message}\n`) }),
-  log: message => process.stderr.write(`${message}\n`)
-});
-
-function usage(args) { return printHelp(log, args); }
+function usage(args) { return require("./cli-help").printHelp(log, args); }
 
 function checkGitPreflight() {
   if (!commandExists("git")) {
@@ -701,7 +510,7 @@ async function commandOrchestrateFromCli(args) {
   const orchestrationArgs = parseArgs(args);
   if (!orchestrationArgs.options.capabilities) checkGitPreflight();
   const config = loadConfig();
-  await commandOrchestrate({
+  await require("./orchestration-command").commandOrchestrate({
     root: ROOT,
     args,
     config: {
@@ -713,10 +522,10 @@ async function commandOrchestrateFromCli(args) {
         const verifyRel = `observability/metrics/${task}.verify.json`;
         if (!exists(verifyRel)) return false;
         const verify = JSON.parse(readText(verifyRel));
-        const full = getFullVerifyRecord(verify);
+        const full = getVerify().getFullVerifyRecord(verify);
         if (full.result !== "pass") return false;
         try {
-          requireCurrentVerifiedContent(task, full);
+          getVerify().requireCurrentVerifiedContent(task, full);
           return true;
         } catch {
           return false;
@@ -726,7 +535,7 @@ async function commandOrchestrateFromCli(args) {
     env: process.env,
     log,
     invokeAgent: async (role, prompt) => {
-      const response = await commandRunAgent([
+      const response = await getAgentApi().commandRunAgent([
         "--execution-mode", "orchestrate",
         "--type", role === "architect" ? "architect" : "default",
         "--role", role,
@@ -738,15 +547,18 @@ async function commandOrchestrateFromCli(args) {
   });
 }
 
-const { commandValidateAutoFix, commandValidateL5Patch, commandValidatePrompts, commandValidateApiRetry, commandValidateRecovery, commandValidateL5Soak } = createDiagnosticCommands({
-  ROOT, parseArgs, fail, log, validateAutoFixPatch, validateL5Patch, renderPrompt, readText, VALID_ROLES, postJson, assessRecovery,
-  getProviderRequestCount: () => providerRequestCount,
-  setProviderRequestCount: value => { providerRequestCount = value; }
-});
-
 async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
-  const meta = getCommandMetadata(command || "help");
+  if (!command || command === "help" || command === "--help" || command === "-h") {
+    usage(args);
+    return;
+  }
+  if (command === "version" || command === "--version" || command === "-v") {
+    const pkg = JSON.parse(readText("package.json"));
+    log(pkg.version || "unknown");
+    return;
+  }
+  const meta = getCommandMetadata(command);
   if (!shouldBypassConfig(command)) {
     parseEnvFile();
     loadConfig();
@@ -765,56 +577,65 @@ async function main(argv = process.argv.slice(2)) {
       if (Object.keys(options).length || (action === "list" ? positional.length !== 1 : action !== "retry" || positional.length !== 2)) {
         throw new Error("Usage: notifications list | notifications retry <event-id>");
       }
-      const result = action === "list" ? notifyStateTransition.list() : await notifyStateTransition.retry(id);
+      const result = action === "list" ? getTransitionNotifier().list() : await getTransitionNotifier().retry(id);
       log(JSON.stringify(result, null, 2));
       return result;
     },
-    cleanup: commandCleanup,
-    check: commandCheck,
-    "check-environment": commandCheck,
-    "create-ticket": commandCreateTicket,
-    bootstrap: commandBootstrap,
-    project: commandProject,
-    request: commandRequest,
-    execution: commandExecution,
-    runner: commandRunner,
-    release: controlPlane.release,
-    evidence: controlPlane.evidence,
-    deployment: commandDeployment,
-    dashboard: controlPlane.dashboard,
-    history: commandHistory,
-    atlassian: commandAtlassian,
-    operations: commandOperations,
-    backup: commandBackup,
-    eval: args => args[0] === "planning" ? commandPlanningEval(args.slice(1)) : commandModelEval(args),
-    "start-ticket": commandStartTicket,
-    "complete-task": commandCompleteTask,
-    verify: commandVerify,
-    "run-agent": commandRunAgent,
-    context: commandContext,
-    provider: commandProvider,
-    "scan-drift": commandScanDrift,
-    recover: commandRecover,
-    autonomy: commandAutonomy,
+    cleanup: (...a) => getEnvCheckCleanup().commandCleanup(...a),
+    check: (...a) => getEnvCheckCleanup().commandCheck(...a),
+    "check-environment": (...a) => getEnvCheckCleanup().commandCheck(...a),
+    "create-ticket": (...a) => getSingleRepoTask().commandCreateTicket(...a),
+    bootstrap: (...a) => getBootstrap()(...a),
+    project: (...a) => getProject()(...a),
+    request: (...a) => getRequest()(...a),
+    execution: (...a) => getExecution()(...a),
+    runner: (...a) => getRunner()(...a),
+    release: (...a) => getControlPlane().release(...a),
+    evidence: (...a) => getControlPlane().evidence(...a),
+    deployment: (...a) => getDeployment()(...a),
+    dashboard: (...a) => getControlPlane().dashboard(...a),
+    history: (...a) => getHistory()(...a),
+    atlassian: (...a) => getAtlassian()(...a),
+    operations: (...a) => getOperations()(...a),
+    backup: (...a) => getBackup()(...a),
+    eval: args => args[0] === "planning"
+      ? require("./planning-eval").createPlanningEvalCommand({ root: ROOT, parseArgs, log, invokeAgent: (...a) => getAgentApi().invokeBoundedAgent(...a) })(args.slice(1))
+      : getModelEval()(args),
+    "start-ticket": (...a) => getSingleRepoTask().commandStartTicket(...a),
+    "complete-task": (...a) => getSingleRepoTask().commandCompleteTask(...a),
+    verify: (...a) => getVerify().commandVerify(...a),
+    "run-agent": (...a) => getAgentApi().commandRunAgent(...a),
+    context: (...a) => getAgentApi().commandContext(...a),
+    provider: (...a) => getAgentApi().commandProvider(...a),
+    "scan-drift": (...a) => getEnvCheckCleanup().commandScanDrift(...a),
+    recover: (...a) => getAutonomyRecover().commandRecover(...a),
+    autonomy: (...a) => getAutonomyRecover().commandAutonomy(...a),
     orchestrate: commandOrchestrateFromCli,
-    "validate-auto-fix": commandValidateAutoFix,
-    "validate-l5-patch": commandValidateL5Patch,
-    "validate-prompts": commandValidatePrompts,
-    "validate-api-retry": commandValidateApiRetry,
-    "validate-recovery": commandValidateRecovery,
-    "validate-l5-soak": commandValidateL5Soak,
+    "validate-auto-fix": (...a) => getDiagnostics().commandValidateAutoFix(...a),
+    "validate-l5-patch": (...a) => getDiagnostics().commandValidateL5Patch(...a),
+    "validate-prompts": (...a) => getDiagnostics().commandValidatePrompts(...a),
+    "validate-api-retry": (...a) => getDiagnostics().commandValidateApiRetry(...a),
+    "validate-recovery": (...a) => getDiagnostics().commandValidateRecovery(...a),
+    "validate-l5-soak": (...a) => getDiagnostics().commandValidateL5Soak(...a),
     help: usage,
     version: () => {
       const pkg = JSON.parse(readText("package.json"));
       log(pkg.version || "unknown");
     }
   };
-  for (const name of ["request", "execution", "runner", "release", "deployment", "start-ticket", "complete-task", "verify"]) {
-    handlers[name] = withHistory(ROOT, name, handlers[name]);
+  const historyWrapped = new Set(["request", "execution", "runner", "release", "deployment", "start-ticket", "complete-task", "verify"]);
+  if (historyWrapped.has(command)) {
+    handlers[command] = require("./work-history").withHistory(ROOT, command, handlers[command]);
   }
+  const shouldNotify = new Set(["request", "execution", "runner", "release", "deployment"]).has(command);
+  const notifier = shouldNotify ? getTransitionNotifier() : null;
   let handled;
-  try { handled = await dispatchCommand(command, args, handlers, notifyStateTransition); }
-  finally { if (handled || ["runner", "execution"].includes(command)) await publishManagedFollowups(command, args); }
+  try { handled = await dispatchCommand(command, args, handlers, notifier); }
+  finally {
+    if (["request", "execution", "runner", "history"].includes(command) && (handled || ["runner", "execution"].includes(command))) {
+      await getPublicationHook()(command, args);
+    }
+  }
   if (!handled) {
     usage();
     fail(`Unknown command: ${command}`);

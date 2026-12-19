@@ -28,7 +28,7 @@ All commands, integrations, recovery and experimental modes: help --all
 [Multi-Project Control Plane]
   node tools/harness-cli/index.js dashboard [--project <id>] [--json] [--cost] [--check-connections] [--notify]
   node tools/harness-cli/index.js bootstrap <request|approve|apply|status> <id> [--path <project-root>] [--summary <text>] [--message <commit-message>]
-  node tools/harness-cli/index.js project <add|list|show|check|context|onboard|profile|remove> [id] [--path <git-root>] [--bundle] [--approve] [--allow-fast-track] [--json]
+  node tools/harness-cli/index.js project <add|list|show|check|context|onboard|profile|remove> [id] [--path <git-root>] [--bundle] [--approve] [--json]
   node tools/harness-cli/index.js project context ID --bundle [--request ID --ticket ID] [--query TEXT] [--max-files N] [--max-bytes N]
   node tools/harness-cli/index.js request <create|revise|show|approve|ready> <id> [--project <id,...>] [--goal <text>] [--plan-file <json>]
   node tools/harness-cli/index.js request import-jira <id> --project <id> --issues <KEY-1,KEY-2>

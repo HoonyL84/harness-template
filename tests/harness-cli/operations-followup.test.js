@@ -583,3 +583,28 @@ test("changes-requested followed by reverification never publishes COMPLETED unt
   const pageAfterAccept = afterAccept.find(entry => entry.kind === "confluence-result");
   assert.match(summaryInput(pageAfterAccept).summary, /Human review: COMPLETED/);
 });
+
+test("followup publish minimizes executions directory scans while preserving pre-POST drift check", async t => {
+  const f = fixture(t);
+  await f.link();
+  await f.prepareState("REVIEW_READY");
+  f.history(["review", "--project", "demo", "--request", "work", "--ticket", "feature", "--fingerprint", "verified", "--result", "accepted", "--reason", "ok"]);
+
+  let scans = 0;
+  const origReaddir = fs.readdirSync;
+  fs.readdirSync = function (dir, ...rest) {
+    if (String(dir).endsWith(path.join(".harness", "local", "executions"))) scans += 1;
+    return origReaddir.call(this, dir, ...rest);
+  };
+  try {
+    const intents = await f.operations(["audit"]);
+    for (const intent of intents) await f.operations(["prepare", intent.id]);
+    const preview = await f.atlassian(["preview"]);
+    await f.atlassian(["sync", "--approve", preview.approval_digest]);
+  } finally {
+    fs.readdirSync = origReaddir;
+  }
+  assert.ok(scans <= 2, `expected <= 2 executions dir scans, got ${scans}`);
+  const final = await f.operations(["audit"]);
+  assert.ok(final.every(entry => entry.publication_status === "SYNCED"));
+});

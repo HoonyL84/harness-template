@@ -149,7 +149,6 @@ function createRequestPlan({ requestId, goal, projectIds = [], tickets = [], pro
       deliverables,
       priority: normalizePriority(ticket.priority),
       ...ticketRiskMetadata(ticket),
-      ...(ticket.fast_track === true ? { fast_track: true } : {}),
       ...(ownedPaths && ownedPaths.length > 0 ? { owned_paths: ownedPaths } : {}),
       ...(ticket.labels !== undefined ? { labels: normalizeReadableLabels(ticket.labels) } : {}),
       ...(ticket.source ? {

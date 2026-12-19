@@ -266,11 +266,11 @@ function createAgentRunnerCommand({ root, parseArgs, invokeAgent, notify, review
 
       const project = registry.projects[claimedTicket.project_id];
       const profile = profiles[claimedTicket.project_id];
-      if ((options["fast-track"] || claimedTicket.fast_track) && (!profile.execution_policy?.fast_track_allowed || claimedTicket.risk !== "low" || claimedTicket.risk_source !== "explicit")) {
+      if (options["fast-track"]) {
         updateJsonLocked(filePath, null, (current) => {
           const ticket = current.tickets.find((item) => item.ticket_id === claimedTicket.ticket_id);
           ticket.status = "BLOCKED";
-          ticket.error = `Fast-track execution requires fast_track_allowed profile and low-risk ticket: ${claimedTicket.ticket_id}`;
+          ticket.error = `--fast-track has been removed; human review is always required before release: ${claimedTicket.ticket_id}`;
           ticket.runner = { ...ticket.runner, lease_id: null, failed_at: new Date(now()).toISOString() };
           queueRunnerOutcome(current, ticket);
           return finalizeExecutionState(current, new Date(now()).toISOString());
