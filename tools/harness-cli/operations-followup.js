@@ -27,7 +27,7 @@ function factForTicket(state, ticket, reviews) {
     : ticket.verification?.content_fingerprint;
   const status = reviewState.rejected || (ticket.status === "COMPLETED" && reviewState.unresolvedRejection)
     ? "CHANGES_REQUESTED"
-    : (ticket.status === "COMPLETED" && reviewState.staleReview
+    : (ticket.status === "COMPLETED" && !reviewState.accepted
       ? "REVIEW_READY"
       : (ticket.status === "COMPLETED"
         ? "COMPLETED"

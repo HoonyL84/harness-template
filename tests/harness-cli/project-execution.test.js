@@ -336,6 +336,7 @@ test("execution sync-base rebases clean worktrees, handles conflicts, and guards
 });
 
 test("external closure rejects stale verification and cannot strand a waiting dependent", () => {
+  const { appendHistory } = require("../../tools/harness-cli/work-history");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-complete-dependency-"));
   setupMultiProjectFixture(root);
   let fingerprint = "original";
@@ -349,6 +350,12 @@ test("external closure rejects stale verification and cannot strand a waiting de
   fingerprint = "changed";
   assert.throws(() => complete("--pr", "#1"), /changed after verification/);
   fingerprint = "original";
+  assert.throws(() => complete("--pr", "#1"), /explicit accepted user review.*missing/);
+  appendHistory(root, {
+    kind: "USER_REVIEW", status: "accepted", request_id: "demo",
+    project_id: "ads", ticket_id: "first",
+    fingerprint: "original", reason: "Approved", timestamp: new Date().toISOString()
+  });
   assert.throws(() => complete("--pr", "#1"), /managed commit.*second/);
   assert.throws(() => complete("--commit", "deadbee"), /managed commit.*second/);
   assert.equal(command(["status", "demo"]).tickets[0].status, "REVIEW_READY");
@@ -360,6 +367,7 @@ test("external closure rejects stale verification and cannot strand a waiting de
 });
 
 test("execution complete records external PR merge evidence and transitions state to COMPLETED", () => {
+  const { appendHistory } = require("../../tools/harness-cli/work-history");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-complete-"));
   const { projectPath } = setupMultiProjectFixture(root);
   const current = JSON.parse(fs.readFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), "utf8"));
@@ -384,10 +392,17 @@ test("execution complete records external PR merge evidence and transitions stat
     tokenizeCommand: (v) => v.split(" "),
     log: () => {}
   });
+  const accept = (ticketId) => appendHistory(root, {
+    kind: "USER_REVIEW", status: "accepted", request_id: "demo",
+    project_id: "ads", ticket_id: ticketId,
+    fingerprint: "fp-done", reason: "Approved", timestamp: new Date().toISOString()
+  });
 
   command(["review-ready", "demo", "--ticket", "first"]);
   assert.throws(() => command(["complete", "demo", "--pr", "#1"]), /--summary/);
   assert.throws(() => command(["complete", "demo", "--summary", "done"]), /external release evidence/);
+  assert.throws(() => command(["complete", "demo", "--ticket", "first", "--summary", "Merged PR #1", "--pr", "#1", "--commit", "deadbee"]), /explicit accepted user review.*missing/);
+  accept("first");
   assert.throws(() => command(["complete", "demo", "--summary", "done", "--pr", "#1"]), /must be REVIEW_READY/);
 
   const partial = command(["complete", "demo", "--ticket", "first", "--summary", "Merged PR #1", "--pr", "#1", "--commit", "deadbee"]);
@@ -396,6 +411,8 @@ test("execution complete records external PR merge evidence and transitions stat
   assert.equal(partial.tickets[0].external_release.pr, "#1");
 
   command(["review-ready", "demo", "--ticket", "second"]);
+  assert.throws(() => command(["complete", "demo", "--ticket", "second", "--summary", "bad sha", "--commit", "0000000"]), /explicit accepted user review.*missing/);
+  accept("second");
   assert.throws(() => command(["complete", "demo", "--ticket", "second", "--summary", "bad sha", "--commit", "0000000"]), /Not a valid object/);
   const finished = command(["complete", "demo", "--summary", "Merged PR #2", "--pr", "https://github.com/org/repo/pull/2"]);
   assert.equal(finished.status, "COMPLETED");
