@@ -71,9 +71,10 @@ function collectChangedPaths(worktree, baseCommit, runGit) {
   if (typeof baseCommit === "string" && COMMIT_SHA_PATTERN.test(baseCommit.trim())) {
     try {
       const diffResult = runGit(["diff", "--name-only", "-z", `${baseCommit.trim()}..HEAD`], worktree);
-      if (diffResult && !diffResult.error && diffResult.status === 0 && typeof diffResult.stdout === "string") {
-        for (const filePath of parseNameList(diffResult.stdout)) paths.add(filePath);
+      if (!diffResult || diffResult.error || diffResult.status !== 0 || typeof diffResult.stdout !== "string") {
+        return null;
       }
+      for (const filePath of parseNameList(diffResult.stdout)) paths.add(filePath);
     } catch {
       return null;
     }

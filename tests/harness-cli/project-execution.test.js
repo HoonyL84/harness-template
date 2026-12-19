@@ -476,3 +476,30 @@ test("review-ready records actual changed_paths from git status including new an
   const ready = command(["review-ready", "demo", "--ticket", "first"]);
   assert.deepEqual(ready.tickets[0].verification.changed_paths, ["src/app.js", "src/new.js"]);
 });
+
+test("execution complete rejects unresolved changes-requested user review", () => {
+  const { appendHistory } = require("../../tools/harness-cli/work-history");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "harness-complete-changes-requested-"));
+  const { projectPath } = setupMultiProjectFixture(root);
+  const current = JSON.parse(fs.readFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), "utf8"));
+  current.tickets[0].status = "REVIEW_READY";
+  current.tickets[0].verification = { mode: "commands", summary: "ok", content_fingerprint: "fp-cr", results: [{ command: "npm test", status: 0 }] };
+  fs.mkdirSync(current.tickets[0].worktree, { recursive: true });
+  fs.writeFileSync(path.join(root, ".harness", "local", "executions", "demo.json"), JSON.stringify(current));
+  appendHistory(root, {
+    kind: "USER_REVIEW", status: "changes-requested", request_id: "demo",
+    project_id: current.tickets[0].project_id, ticket_id: current.tickets[0].ticket_id,
+    fingerprint: "fp-cr", reason: "Fix edge case", timestamp: new Date().toISOString()
+  });
+
+  const command = createExecutionCommand({
+    root,
+    parseArgs: parseExecutionTestArgs,
+    reviewFingerprint: () => "fp-cr",
+    runCommand: () => ({ status: 0 }),
+    runGit: (args, cwd) => (cwd === projectPath && args[0] === "cat-file" ? { status: 0 } : { status: 0, stdout: "" }),
+    tokenizeCommand: (v) => v.split(" "),
+    log: () => {}
+  });
+  assert.throws(() => command(["complete", "demo", "--ticket", "first", "--summary", "Merged PR #9", "--pr", "#9"]), /changes-requested/);
+});

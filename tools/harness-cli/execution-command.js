@@ -14,6 +14,7 @@ const { requireJiraFresh } = require("./jira-input");
 const { buildProjectContextBundle } = require("./project-context");
 const { isArtifactTicket, verifyArtifactTicket } = require("./ticket-artifacts");
 const { collectChangedPaths } = require("./release-guard");
+const { latestUserReview } = require("./work-history");
 
 function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand, runGit, tokenizeCommand, log, env = process.env, fetchImpl = globalThis.fetch }) {
   const local = path.join(root, ".harness", "local");
@@ -163,6 +164,14 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
               const next = ticket.committed_sha ? "inspect the recorded commit and worktree" :
                 `run execution review-ready ${id} --ticket ${ticket.ticket_id} --reset-review`;
               throw new Error(`Worktree changed after verification: ${ticket.ticket_id}; ${next}`);
+            }
+            const latestReview = latestUserReview(root, id, ticket);
+            const validFingerprints = new Set([
+              ticket.verification.content_fingerprint,
+              ticket.committed_sha ? ticket.verification.reviewed_content_fingerprint : null
+            ].filter(Boolean));
+            if (latestReview && validFingerprints.has(latestReview.fingerprint) && latestReview.status !== "accepted") {
+              throw new Error(`Ticket has unresolved changes-requested user review; address feedback and reverify before completion: ${ticket.ticket_id}`);
             }
             const dependent = state.tickets.find(t => t.status !== "COMPLETED" && !targets.includes(t)
               && t.depends_on.includes(ticket.ticket_id));

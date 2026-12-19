@@ -26,11 +26,13 @@ function createControlPlaneCommands({ root, parseArgs, notify, reviewFingerprint
   const ledgerPath = path.join(local, "career", "ledger.json");
   const eventPath = path.join(local, "notifications", "sent.json");
   const loadL5Policy = () => createConfigLoader({ root, env, fail: (message) => { throw new Error(message); } })().l5;
-  const resolveChangedPaths = (ticket) => (
-    Array.isArray(ticket.verification?.changed_paths)
-      ? ticket.verification.changed_paths
-      : collectChangedPaths(ticket.worktree, ticket.base_commit, runGit)
-  );
+  const resolveChangedPaths = (ticket) => {
+    const live = collectChangedPaths(ticket.worktree, ticket.base_commit, runGit);
+    const recorded = Array.isArray(ticket.verification?.changed_paths) ? ticket.verification.changed_paths : null;
+    if (live === null) return null;
+    if (recorded === null) return live;
+    return [...new Set([...live, ...recorded])].sort();
+  };
   const requireGitSuccess = (args, cwd) => {
     const result = runGit(args, cwd);
     if (result.error || result.status !== 0) throw new Error(String(result.stderr || result.error?.message || `git ${args.join(" ")} failed`).trim());

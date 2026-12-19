@@ -19,6 +19,7 @@ const { REPAIR_CONTRACT, validateRepairResponse } = require("./repair-evidence")
 const { flushRunnerOutcomes, queueRunnerOutcome } = require("./runner-notifications");
 const { requireJiraFresh } = require("./jira-input");
 const { assertArtifactPaths, isArtifactTicket, verifyArtifactTicket } = require("./ticket-artifacts");
+const { collectChangedPaths } = require("./release-guard");
 
 const DEFAULT_LEASE_MS = 30 * 60 * 1000;
 const FORBIDDEN_PATCH_SEGMENTS = new Set([".git", ".harness", "node_modules"]);
@@ -372,13 +373,17 @@ function createAgentRunnerCommand({ root, parseArgs, invokeAgent, notify, review
           const fingerprint = reviewFingerprint(claimedTicket.worktree);
           if (!fingerprint || fingerprint !== beforeVerification) throw new Error("Worktree changed during verification; reverify required");
           if (!fingerprint) throw new Error("Could not fingerprint runner worktree");
+          const liveChangedPaths = collectChangedPaths(claimedTicket.worktree, claimedTicket.base_commit, runGit);
+          const mergedChangedPaths = Array.isArray(liveChangedPaths)
+            ? [...new Set([...changedPaths, ...liveChangedPaths])].sort()
+            : changedPaths;
           updateJsonLocked(filePath, null, (state) => {
             const ticket = state.tickets.find((item) => item.ticket_id === claimedTicket.ticket_id);
             if (ticket?.runner?.lease_id !== leaseId) throw new Error(`Runner lease changed for ticket: ${claimedTicket.ticket_id}`);
             ticket.status = "REVIEW_READY";
             ticket.runner = { ...ticket.runner, estimated_input_tokens: estimatedInputTokens, estimated_output_tokens: estimatedOutputTokens, lease_id: null, completed_at: new Date(now()).toISOString() };
             Object.assign(ticket.runner.history.at(-1), { status: "SUCCEEDED", finished_at: new Date(now()).toISOString() });
-            ticket.verification = { ...(artifactVerification || { mode: "commands" }), summary: artifactVerification ? artifactVerification.summary : `${verification.length} verification command(s) passed`, results: verification, content_fingerprint: fingerprint, changed_paths: changedPaths, recorded_at: new Date(now()).toISOString() };
+            ticket.verification = { ...(artifactVerification || { mode: "commands" }), summary: artifactVerification ? artifactVerification.summary : `${verification.length} verification command(s) passed`, results: verification, content_fingerprint: fingerprint, changed_paths: mergedChangedPaths, recorded_at: new Date(now()).toISOString() };
             queueRunnerOutcome(state, ticket);
             return finalizeExecutionState(state, new Date(now()).toISOString());
           });

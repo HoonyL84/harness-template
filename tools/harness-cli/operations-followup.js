@@ -31,11 +31,13 @@ function currentFacts(root) {
       const evidenceFingerprint = (ticket.committed_sha && ticket.verification?.reviewed_content_fingerprint)
         ? ticket.verification.reviewed_content_fingerprint
         : ticket.verification?.content_fingerprint;
-      const status = ticket.status === "COMPLETED"
-        ? "COMPLETED"
-        : (ticket.status === "REVIEW_READY" && review
-          ? (review.status === "accepted" ? "COMPLETED" : "CHANGES_REQUESTED")
-          : ticket.status);
+      const status = review && review.status !== "accepted"
+        ? "CHANGES_REQUESTED"
+        : (ticket.status === "COMPLETED"
+          ? "COMPLETED"
+          : (ticket.status === "REVIEW_READY" && review
+            ? "COMPLETED"
+            : ticket.status));
       facts.push({ request_id: state.request_id, ticket_id: ticket.ticket_id, project_id: ticket.project_id, goal: ticket.goal,
         status, attempts: ticket.runner?.attempts || 0, source: ticket.source || null, worktree: ticket.worktree, ticket_kind: ticket.ticket_kind || "development",
         verification: ticket.verification ? { fingerprint: evidenceFingerprint,
