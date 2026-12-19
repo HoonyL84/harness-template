@@ -544,3 +544,42 @@ test("changes-requested review overrides forced COMPLETED ticket status in follo
   assert.match(summaryInput(confluence).summary, /Human review: CHANGES_REQUESTED/);
   assert.equal(summaryInput(confluence).summary.includes("Human review: COMPLETED"), false);
 });
+
+test("changes-requested followed by reverification never publishes COMPLETED until explicit reacceptance", async t => {
+  const { summaryInput } = require("../../tools/harness-cli/operations-followup");
+  const f = fixture(t);
+  await f.link();
+  await f.prepareState("REVIEW_READY");
+  f.history(["review", "--project", "demo", "--request", "work", "--ticket", "feature", "--fingerprint", "verified", "--result", "changes-requested", "--reason", "Fix required"]);
+
+  // Reverify with a new fingerprint without user reacceptance
+  f.setLive("verified-v2");
+  const state = readJson(f.stateFile);
+  state.tickets[0].verification.content_fingerprint = "verified-v2";
+  writeJsonAtomic(f.stateFile, state);
+
+  const afterReverify = await f.operations(["audit"]);
+  assert.ok(afterReverify.every(entry => entry.fact.status === "REVIEW_READY"));
+  const pageAfterReverify = afterReverify.find(entry => entry.kind === "confluence-result");
+  assert.match(summaryInput(pageAfterReverify).summary, /Human review: pending/);
+
+  // Even if COMPLETED is forced in state before reacceptance, followup stays CHANGES_REQUESTED
+  state.status = "COMPLETED";
+  state.tickets[0].status = "COMPLETED";
+  writeJsonAtomic(f.stateFile, state);
+  const afterForced = await f.operations(["audit"]);
+  assert.ok(afterForced.every(entry => entry.fact.status === "CHANGES_REQUESTED"));
+  const pageAfterForced = afterForced.find(entry => entry.kind === "confluence-result");
+  assert.match(summaryInput(pageAfterForced).summary, /Human review: CHANGES_REQUESTED/);
+  assert.equal(summaryInput(pageAfterForced).summary.includes("Status: COMPLETED"), false);
+
+  // Restore REVIEW_READY and record explicit accepted review on verified-v2 -> unlocks COMPLETED
+  state.status = "REVIEW_READY";
+  state.tickets[0].status = "REVIEW_READY";
+  writeJsonAtomic(f.stateFile, state);
+  f.history(["review", "--project", "demo", "--request", "work", "--ticket", "feature", "--fingerprint", "verified-v2", "--result", "accepted", "--reason", "Verified fix"]);
+  const afterAccept = await f.operations(["audit"]);
+  assert.ok(afterAccept.every(entry => entry.fact.status === "COMPLETED"));
+  const pageAfterAccept = afterAccept.find(entry => entry.kind === "confluence-result");
+  assert.match(summaryInput(pageAfterAccept).summary, /Human review: COMPLETED/);
+});

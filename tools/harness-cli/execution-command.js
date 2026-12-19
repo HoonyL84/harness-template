@@ -170,8 +170,8 @@ function createExecutionCommand({ root, parseArgs, reviewFingerprint, runCommand
               ticket.verification.content_fingerprint,
               ticket.committed_sha ? ticket.verification.reviewed_content_fingerprint : null
             ].filter(Boolean));
-            if (latestReview && validFingerprints.has(latestReview.fingerprint) && latestReview.status !== "accepted") {
-              throw new Error(`Ticket has unresolved changes-requested user review; address feedback and reverify before completion: ${ticket.ticket_id}`);
+            if (latestReview && (latestReview.status !== "accepted" || !validFingerprints.has(latestReview.fingerprint))) {
+              throw new Error(`Ticket requires explicit accepted user review on the current verified snapshot before completion (latest=${latestReview.status}): ${ticket.ticket_id}`);
             }
             const dependent = state.tickets.find(t => t.status !== "COMPLETED" && !targets.includes(t)
               && t.depends_on.includes(ticket.ticket_id));
